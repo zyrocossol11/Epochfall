@@ -1,0 +1,209 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny all access by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isValidEmpireName(name) {
+      return name is string
+        && name.size() >= 1
+        && name.size() <= 32
+        && name.matches('^[a-zA-Z0-9 \'\\-]+$');
+    }
+
+    function isValidDisplayName(name) {
+      return name is string
+        && name.size() >= 1
+        && name.size() <= 32
+        && name.matches('^[a-zA-Z0-9 \'\\-_\\.]+$');
+    }
+
+    function isValidSaveState(st) {
+      return st is map
+        && st.keys().hasAll([
+          'resources', 'population', 'idle', 'land', 'usedLand',
+          'morale', 'corpses', 'taxMode', 'buildings', 'jobs',
+          'techs', 'doctrines', 'shop', 'factions', 'doom',
+          'army', 'clearedStages', 'victory', 'achievements',
+          'claimedAchievements', 'daily', 'chronicle', 'startedAt',
+          'endlessMode', 'legacyMultiplier', 'totalClicks',
+          'totalBattlesWon', 'activeEdicts', 'caravan'
+        ])
+        && st.keys().hasOnly([
+          'resources', 'population', 'idle', 'land', 'usedLand',
+          'morale', 'corpses', 'taxMode', 'buildings', 'jobs',
+          'techs', 'doctrines', 'shop', 'factions', 'doom',
+          'army', 'clearedStages', 'victory', 'achievements',
+          'claimedAchievements', 'daily', 'chronicle', 'startedAt',
+          'endlessMode', 'legacyMultiplier', 'totalClicks',
+          'totalBattlesWon', 'activeEdicts', 'caravan'
+        ])
+        && st.resources is map
+        && st.buildings is map
+        && st.jobs is map
+        && st.techs is list
+        && st.techs.size() <= 64
+        && (st.techs.size() == 0 || st.techs[0] is string)
+        && st.doctrines is map
+        && st.shop is map
+        && st.factions is map
+        && st.army is map
+        && st.clearedStages is list
+        && st.clearedStages.size() <= 16
+        && (st.clearedStages.size() == 0 || st.clearedStages[0] is int)
+        && st.achievements is list
+        && st.achievements.size() <= 64
+        && (st.achievements.size() == 0 || st.achievements[0] is string)
+        && st.claimedAchievements is list
+        && st.claimedAchievements.size() <= 64
+        && (st.claimedAchievements.size() == 0 || st.claimedAchievements[0] is string)
+        && st.chronicle is list
+        && st.chronicle.size() <= 40
+        && (st.chronicle.size() == 0 || st.chronicle[0] is map)
+        && st.victory is map
+        && st.daily is map
+        && st.activeEdicts is map
+        && st.caravan is map
+        && st.population is number && st.population >= 0 && st.population <= 10000000
+        && st.idle is number && st.idle >= 0 && st.idle <= 10000000
+        && st.land is number && st.land >= 1 && st.land <= 10000000
+        && st.usedLand is number && st.usedLand >= 0 && st.usedLand <= 10000000
+        && st.morale is number && st.morale >= 0 && st.morale <= 100
+        && st.corpses is number && st.corpses >= 0 && st.corpses <= 10000000
+        && st.taxMode is string && st.taxMode.size() >= 3 && st.taxMode.size() <= 12
+        && st.taxMode in ['low', 'balanced', 'heavy']
+        && st.doom is number && st.doom >= 0 && st.doom <= 100
+        && st.startedAt is int && st.startedAt >= 0
+        && st.endlessMode is bool
+        && st.legacyMultiplier is number && st.legacyMultiplier >= 1 && st.legacyMultiplier <= 100000
+        && st.totalClicks is int && st.totalClicks >= 0
+        && st.totalBattlesWon is int && st.totalBattlesWon >= 0;
+    }
+
+    function isValidCloudSave(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'empireName', 'epoch', 'empirePower', 'ascensions',
+          'bossCleared', 'clientSavedAt', 'schemaVersion', 'state',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'empireName', 'epoch', 'empirePower', 'ascensions',
+          'bossCleared', 'clientSavedAt', 'schemaVersion', 'state',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && isValidEmpireName(data.empireName)
+        && data.epoch is int && data.epoch >= 1 && data.epoch <= 5
+        && data.empirePower is number && data.empirePower >= 0 && data.empirePower <= 1000000000000
+        && data.ascensions is int && data.ascensions >= 0 && data.ascensions <= 10000
+        && data.bossCleared is bool
+        && data.clientSavedAt is int && data.clientSavedAt >= 0
+        && data.schemaVersion is int && data.schemaVersion >= 1 && data.schemaVersion <= 100
+        && isValidSaveState(data.state)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLeaderboardEntry(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'empireName', 'epoch', 'empirePower',
+          'worldEaterClears', 'fastestClearSec', 'dailyScore', 'isPublic',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'empireName', 'epoch', 'empirePower',
+          'worldEaterClears', 'fastestClearSec', 'dailyScore', 'isPublic',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && isValidDisplayName(data.displayName)
+        && isValidEmpireName(data.empireName)
+        && data.epoch is int && data.epoch >= 1 && data.epoch <= 5
+        && data.empirePower is number && data.empirePower >= 0 && data.empirePower <= 1000000000000
+        && data.worldEaterClears is int && data.worldEaterClears >= 0 && data.worldEaterClears <= 10000
+        && data.fastestClearSec is int && data.fastestClearSec >= 0 && data.fastestClearSec <= 1000000000
+        && data.dailyScore is int && data.dailyScore >= 0 && data.dailyScore <= 100000000
+        && data.isPublic is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Private owner-only cloud saves
+    match /saves/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidCloudSave(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidCloudSave(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'empireName', 'epoch', 'empirePower', 'ascensions',
+          'bossCleared', 'clientSavedAt', 'schemaVersion', 'state',
+          'updatedAt'
+        ]);
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
+    }
+
+    // Public global leaderboard entries (zero PII)
+    match /leaderboard/{userId} {
+      allow get: if isValidId(userId) && existing().isPublic == true;
+      allow list: if existing().isPublic == true;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidLeaderboardEntry(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidLeaderboardEntry(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'empireName', 'epoch', 'empirePower',
+          'worldEaterClears', 'fastestClearSec', 'dailyScore',
+          'isPublic', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
+    }
+  }
+}

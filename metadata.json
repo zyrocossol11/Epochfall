@@ -1,0 +1,6 @@
+{
+  "name": "Epochfall",
+  "description": "Guide a fledgling settlement across five historical epochs, balance economy, diplomacy, and army upkeep, and defeat the Ancient World-Eater.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

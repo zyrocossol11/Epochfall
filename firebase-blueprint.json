@@ -1,0 +1,161 @@
+{
+  "entities": {
+    "CloudSave": {
+      "title": "CloudSave",
+      "description": "Private player empire cloud save document keyed by authenticated UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "empireName": {
+          "type": "string",
+          "description": "Chosen name of the player empire.",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9 '\\-]+$"
+        },
+        "epoch": {
+          "type": "integer",
+          "description": "Current historical epoch from 1 to 5."
+        },
+        "empirePower": {
+          "type": "number",
+          "description": "Computed overall empire power score."
+        },
+        "ascensions": {
+          "type": "integer",
+          "description": "Total completed ascension cycles."
+        },
+        "bossCleared": {
+          "type": "boolean",
+          "description": "Whether Jormun-Kael has been defeated in the current cycle."
+        },
+        "clientSavedAt": {
+          "type": "integer",
+          "description": "Client Unix epoch milliseconds timestamp for save conflict comparison."
+        },
+        "schemaVersion": {
+          "type": "integer",
+          "description": "Version tag for the structured save payload."
+        },
+        "state": {
+          "type": "object",
+          "description": "Structured native map containing empire resources, buildings, jobs, techs, diplomacy, military, shop, and progression logs."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set on initial cloud save creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated on every cloud save sync."
+        }
+      },
+      "required": [
+        "uid",
+        "empireName",
+        "epoch",
+        "empirePower",
+        "ascensions",
+        "bossCleared",
+        "clientSavedAt",
+        "schemaVersion",
+        "state",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public ranking entry submitted by an authenticated player containing no PII.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID matching the document ID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Public player label.",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9 '\\-_\\.]+$"
+        },
+        "empireName": {
+          "type": "string",
+          "description": "Public empire name.",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9 '\\-]+$"
+        },
+        "epoch": {
+          "type": "integer",
+          "description": "Highest reached epoch (1 to 5)."
+        },
+        "empirePower": {
+          "type": "number",
+          "description": "Submitted empire power score."
+        },
+        "worldEaterClears": {
+          "type": "integer",
+          "description": "Total lifetime World-Eater victories."
+        },
+        "fastestClearSec": {
+          "type": "integer",
+          "description": "Fastest World-Eater victory time in seconds (0 if none)."
+        },
+        "dailyScore": {
+          "type": "integer",
+          "description": "Cumulative daily challenge score."
+        },
+        "isPublic": {
+          "type": "boolean",
+          "description": "Whether this entry is visible on the public leaderboard."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set on creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set on update."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "empireName",
+        "epoch",
+        "empirePower",
+        "worldEaterClears",
+        "fastestClearSec",
+        "dailyScore",
+        "isPublic",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/saves/{userId}": {
+      "schema": { "$ref": "#/entities/CloudSave" },
+      "description": "Private owner-only empire cloud saves."
+    },
+    "/leaderboard/{userId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Publicly readable player rankings written strictly by the owning authenticated user."
+    }
+  }
+}
