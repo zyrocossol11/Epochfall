@@ -69,7 +69,214 @@ export type StepMode = 1 | 10 | 'max';
 
 export type TabId = 'empire' | 'research' | 'diplomacy' | 'campaign' | 'rankings';
 
-export type EmpireSubTab = 'manage' | 'shop' | 'daily' | 'medals';
+export type EmpireSubTab = 'manage' | 'pyre' | 'relics' | 'shop' | 'daily' | 'medals';
+
+export type SeasonId = 'thaw' | 'highsun' | 'cinderfall' | 'ashWinter';
+
+export type CombatStance = 'bulwark' | 'flank' | 'breaker';
+
+export type EnemyIntentType = 'cleave' | 'sweep' | 'crush' | 'blight';
+
+export type ResolveState = 'stalwart' | 'steady' | 'shaken' | 'routing';
+
+export type WorkerPresetId = 'balanced' | 'winter' | 'war' | 'purge' | 'scholar';
+
+export type PyreUpgradeId =
+  | 'kindledFlasks'
+  | 'ironPoise'
+  | 'enduringStamina'
+  | 'winterStores'
+  | 'purifyingAsh'
+  | 'bloodstainGrace'
+  | 'tacticalFocus'
+  | 'ancestralDrills';
+
+export type TormentSealId =
+  | 'keenerBlades'
+  | 'scarceHarvest'
+  | 'bloodmoonRaids'
+  | 'hollowFlasks'
+  | 'relentlessDoom'
+  | 'ironResolve';
+
+export type RaidPhase = 'calm' | 'scouting' | 'approaching' | 'gates';
+
+export interface ActiveDecreeMod {
+  id: string;
+  label: string;
+  expiresAt: number;
+  prodMult?: number;
+  foodMult?: number;
+  attackMult?: number;
+  doomMult?: number;
+  blightDeltaPerMin?: number;
+  moraleDelta?: number;
+}
+
+export interface RaidState {
+  phase: RaidPhase;
+  etaSec: number;
+  enemyName: string;
+  strength: number;
+  stance: CombatStance;
+  tributeGold: number;
+  tributeFood: number;
+  raidCount: number;
+}
+
+export interface BloodstainState {
+  stageIndex: number;
+  stageName: string;
+  gold: number;
+  knowledge: number;
+  shards: number;
+  createdAt: number;
+}
+
+export interface CrucibleState {
+  year: number;
+  season: SeasonId;
+  seasonProgress: number;
+  blizzardActive: boolean;
+  hearthLit: boolean;
+  blight: number;
+  corruption: number;
+  zealotry: number;
+  activeDecrees: ActiveDecreeMod[];
+  pendingDilemmaId: string | null;
+  queuedDilemmaId: string | null;
+  dilemmaCooldownSec: number;
+  resolvedDilemmas: string[];
+  raid: RaidState;
+  bloodstain: BloodstainState | null;
+  ownedRelics: string[];
+  equippedRelics: string[];
+  recallBells: number;
+  bossMemories: string[];
+  oathstones: number;
+  lifetimeOathstones: number;
+  pyreUpgrades: Record<PyreUpgradeId, number>;
+  activeTorments: TormentSealId[];
+  nextCycleTorments: TormentSealId[];
+  cycleFalls: number;
+  highestTormentCleared: number;
+  totalParries: number;
+  totalRipostes: number;
+  raidsRepelled: number;
+  migratedNotice: boolean;
+}
+
+export interface RelicDef {
+  id: string;
+  name: string;
+  origin: string;
+  blessing: string;
+  curse: string;
+  corruptionFloor: number;
+  attackMult?: number;
+  hpMult?: number;
+  postureDamageMult?: number;
+  parryWindowBonusSec?: number;
+  staminaRegenMult?: number;
+  knowledgeMult?: number;
+  goldMult?: number;
+  blightPerMin?: number;
+  doomMult?: number;
+  resolveBonus?: number;
+  flaskHealBonus?: number;
+}
+
+export interface PyreUpgradeDef {
+  id: PyreUpgradeId;
+  name: string;
+  description: string;
+  baseCost: number;
+  costGrowth: number;
+  maxLevel: number;
+  perLevelLabel: string;
+}
+
+export interface TormentSealDef {
+  id: TormentSealId;
+  name: string;
+  effect: string;
+  oathBonus: number;
+}
+
+export interface DilemmaChoiceDef {
+  id: string;
+  label: string;
+  summary: string;
+  cost?: PartialCost;
+  gain?: PartialCost;
+  popDelta?: number;
+  corpsesDelta?: number;
+  moraleDelta?: number;
+  blightDelta?: number;
+  corruptionDelta?: number;
+  zealotryDelta?: number;
+  doomDelta?: number;
+  standingAllDelta?: number;
+  grantRelicId?: string;
+  grantRecallBell?: number;
+  followUpDilemmaId?: string;
+  decree?: Omit<ActiveDecreeMod, 'expiresAt'> & { durationSec: number };
+}
+
+export interface DilemmaDef {
+  id: string;
+  title: string;
+  kicker: string;
+  body: string;
+  minEpoch?: number;
+  seasonOnly?: SeasonId;
+  minBlight?: number;
+  isFollowUp?: boolean;
+  choices: DilemmaChoiceDef[];
+}
+
+export interface StageSoulsProfile {
+  stageIndex: number;
+  isGatekeeper: boolean;
+  bossTitle?: string;
+  phases: 1 | 2 | 3;
+  armor: number;
+  maxPosture: number;
+  postureRegen: number;
+  baseStance: CombatStance;
+  phaseStances?: CombatStance[];
+  intents: Array<{
+    type: EnemyIntentType;
+    label: string;
+    damageMult: number;
+    windupSec: number;
+    postureHit: number;
+    resolveHit: number;
+    blightAdd?: number;
+  }>;
+  firstClearRelicId?: string;
+  oathstoneReward: number;
+  memoryName?: string;
+}
+
+export interface FloatingBattleText {
+  id: number;
+  text: string;
+  side: 'player' | 'enemy' | 'center';
+  tone: 'neutral' | 'gold' | 'crimson' | 'emerald' | 'blight';
+  age: number;
+  ttl: number;
+}
+
+export interface SparkBurst {
+  id: number;
+  xNorm: number;
+  yNorm: number;
+  color: string;
+  age: number;
+  ttl: number;
+  count: number;
+}
 
 export type ScreenMode = 'title' | 'playing' | 'paused' | 'gameover';
 
@@ -226,31 +433,79 @@ export interface CaravanOffer {
 export interface ActiveBattle {
   stageIndex: number;
   isBoss: boolean;
+  isGatekeeper: boolean;
+  isRaidDefense: boolean;
+  encounterTitle: string;
+  enemyName: string;
+  maxPhases: 1 | 2 | 3;
   playerHp: number;
   playerMaxHp: number;
+  playerStamina: number;
+  playerMaxStamina: number;
+  playerPosture: number;
+  playerMaxPosture: number;
+  playerStaggerTimer: number;
+  playerStance: CombatStance;
+  playerResolve: number;
+  resolveState: ResolveState;
+  flasksLeft: number;
+  flasksMax: number;
+  flaskLockTimer: number;
+  focus: number;
+  slowMoActive: boolean;
+  paused: boolean;
+  parryWindowTimer: number;
+  parryRecoveryTimer: number;
+  guardActiveTimer: number;
+  riposteReady: boolean;
   enemyHp: number;
   enemyMaxHp: number;
+  enemyDps: number;
+  enemyArmor: number;
+  enemyPosture: number;
+  enemyMaxPosture: number;
+  enemyPostureRegen: number;
+  enemyStance: CombatStance;
+  enemyIntent: EnemyIntentType;
+  enemyIntentIndex: number;
   bossPhase: 1 | 2 | 3;
   telegraphTimer: number;
+  telegraphInterval: number;
   telegraphWindup: number;
+  telegraphMaxWindup: number;
   telegraphActive: boolean;
   telegraphLabel: string;
   telegraphDamage: number;
+  telegraphPostureHit: number;
+  telegraphResolveHit: number;
+  telegraphBlightAdd: number;
   staggerTimer: number;
   ashBurnTimer: number;
+  blightDotTimer: number;
   shieldWallTimer: number;
   warHornTimer: number;
   astralAegisTimer: number;
+  watchtowerVolleyTimer: number;
   cooldowns: Record<PowerUpId, number>;
   elapsedSec: number;
   startingUnits: number;
   outcome: 'ongoing' | 'victory' | 'defeat';
   outcomeDelay: number;
   casualties: number;
+  parriesLanded: number;
+  ripostesLanded: number;
+  bloodstainAvailable: boolean;
+  bloodstainRecovered: boolean;
+  oathstonesEarned: number;
+  relicUnlockedName?: string;
   lastReward?: StageDef['reward'];
   playerHitFlash: number;
   enemyHitFlash: number;
   screenTrauma: number;
+  hitStopTimer: number;
+  floatingTexts: FloatingBattleText[];
+  sparkBursts: SparkBurst[];
+  fxSeq: number;
 }
 
 export interface VictoryRecord {
@@ -325,6 +580,7 @@ export interface EmpireState {
   daily: DailyState;
   chronicle: ChronicleEntry[];
   activeEdicts: ActiveEdicts;
+  crucible: CrucibleState;
   totalClicks: number;
   totalBattlesWon: number;
 }
@@ -369,6 +625,16 @@ export interface RateSummary {
   armyAttack: number;
   armyHp: number;
   armyCount: number;
+  woodFuelPerSec: number;
+  freezing: boolean;
+  blightPerMin: number;
+  corruptionTarget: number;
+  zealotryTarget: number;
+  wallDefense: number;
+  seasonFoodMult: number;
+  seasonWoodMult: number;
+  oathstoneProjection: number;
+  tormentMult: number;
 }
 
 export type SparklineMap = Record<BasicResourceKey | 'gold' | 'knowledge' | 'population', number[]>;
@@ -381,6 +647,11 @@ export interface UserPreferences {
   sfxVolume: number;
   notificationsEnabled: boolean;
   stepMode: StepMode;
+  collapsedSections: Record<string, boolean>;
+  mobileNavHidden: boolean;
+  hapticsEnabled: boolean;
+  swipeNavEnabled: boolean;
+  workerPreset: WorkerPresetId;
 }
 
 export interface AfkReport {
@@ -392,6 +663,7 @@ export interface AfkReport {
   starvationOccurred: boolean;
   popLost: number;
   doomAdded: number;
+  raidQueued?: boolean;
 }
 
 export interface SimEvent {
@@ -411,7 +683,22 @@ export interface SimEvent {
     | 'achievement'
     | 'caravan'
     | 'famine'
-    | 'doomAwaken';
+    | 'doomAwaken'
+    | 'parry'
+    | 'guardBreak'
+    | 'riposte'
+    | 'flask'
+    | 'stance'
+    | 'rout'
+    | 'stalwart'
+    | 'bloodstainDrop'
+    | 'bloodstainRecover'
+    | 'raidHorn'
+    | 'raidBreach'
+    | 'dilemma'
+    | 'season'
+    | 'cycleFall'
+    | 'blightSurge';
   label?: string;
   value?: number;
   crit?: boolean;

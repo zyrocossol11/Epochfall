@@ -48,6 +48,60 @@ service cloud.firestore {
         && name.matches('^[a-zA-Z0-9 \'\\-_\\.]+$');
     }
 
+    function isValidCrucibleState(c) {
+      return c is map
+        && c.keys().hasAll([
+          'year', 'season', 'seasonProgress', 'blizzardActive', 'hearthLit',
+          'blight', 'corruption', 'zealotry', 'activeDecrees', 'pendingDilemmaId',
+          'queuedDilemmaId', 'dilemmaCooldownSec', 'resolvedDilemmas', 'raid',
+          'bloodstain', 'ownedRelics', 'equippedRelics', 'recallBells',
+          'bossMemories', 'oathstones', 'lifetimeOathstones', 'pyreUpgrades',
+          'activeTorments', 'nextCycleTorments', 'cycleFalls',
+          'highestTormentCleared', 'totalParries', 'totalRipostes',
+          'raidsRepelled', 'migratedNotice'
+        ])
+        && c.keys().hasOnly([
+          'year', 'season', 'seasonProgress', 'blizzardActive', 'hearthLit',
+          'blight', 'corruption', 'zealotry', 'activeDecrees', 'pendingDilemmaId',
+          'queuedDilemmaId', 'dilemmaCooldownSec', 'resolvedDilemmas', 'raid',
+          'bloodstain', 'ownedRelics', 'equippedRelics', 'recallBells',
+          'bossMemories', 'oathstones', 'lifetimeOathstones', 'pyreUpgrades',
+          'activeTorments', 'nextCycleTorments', 'cycleFalls',
+          'highestTormentCleared', 'totalParries', 'totalRipostes',
+          'raidsRepelled', 'migratedNotice'
+        ])
+        && c.year is number && c.year >= 1 && c.year <= 100000
+        && c.season is string && c.season in ['thaw', 'highsun', 'cinderfall', 'ashWinter']
+        && c.seasonProgress is number && c.seasonProgress >= 0 && c.seasonProgress <= 1000
+        && c.blizzardActive is bool
+        && c.hearthLit is bool
+        && c.blight is number && c.blight >= 0 && c.blight <= 100
+        && c.corruption is number && c.corruption >= 0 && c.corruption <= 100
+        && c.zealotry is number && c.zealotry >= 0 && c.zealotry <= 100
+        && c.activeDecrees is list && c.activeDecrees.size() <= 12
+        && (c.pendingDilemmaId == null || (c.pendingDilemmaId is string && c.pendingDilemmaId.size() <= 64))
+        && (c.queuedDilemmaId == null || (c.queuedDilemmaId is string && c.queuedDilemmaId.size() <= 64))
+        && c.dilemmaCooldownSec is number && c.dilemmaCooldownSec >= 0 && c.dilemmaCooldownSec <= 100000
+        && c.resolvedDilemmas is list && c.resolvedDilemmas.size() <= 64
+        && c.raid is map
+        && (c.bloodstain == null || c.bloodstain is map)
+        && c.ownedRelics is list && c.ownedRelics.size() <= 24
+        && c.equippedRelics is list && c.equippedRelics.size() <= 3
+        && c.recallBells is number && c.recallBells >= 0 && c.recallBells <= 1000
+        && c.bossMemories is list && c.bossMemories.size() <= 24
+        && c.oathstones is number && c.oathstones >= 0 && c.oathstones <= 100000000
+        && c.lifetimeOathstones is number && c.lifetimeOathstones >= 0 && c.lifetimeOathstones <= 100000000
+        && c.pyreUpgrades is map
+        && c.activeTorments is list && c.activeTorments.size() <= 8
+        && c.nextCycleTorments is list && c.nextCycleTorments.size() <= 8
+        && c.cycleFalls is number && c.cycleFalls >= 0 && c.cycleFalls <= 100000
+        && c.highestTormentCleared is number && c.highestTormentCleared >= 0 && c.highestTormentCleared <= 8
+        && c.totalParries is number && c.totalParries >= 0 && c.totalParries <= 100000000
+        && c.totalRipostes is number && c.totalRipostes >= 0 && c.totalRipostes <= 100000000
+        && c.raidsRepelled is number && c.raidsRepelled >= 0 && c.raidsRepelled <= 100000000
+        && c.migratedNotice is bool;
+    }
+
     function isValidSaveState(st) {
       return st is map
         && st.keys().hasAll([
@@ -57,7 +111,7 @@ service cloud.firestore {
           'army', 'clearedStages', 'victory', 'achievements',
           'claimedAchievements', 'daily', 'chronicle', 'startedAt',
           'endlessMode', 'legacyMultiplier', 'totalClicks',
-          'totalBattlesWon', 'activeEdicts', 'caravan'
+          'totalBattlesWon', 'activeEdicts', 'caravan', 'crucible'
         ])
         && st.keys().hasOnly([
           'resources', 'population', 'idle', 'land', 'usedLand',
@@ -66,7 +120,7 @@ service cloud.firestore {
           'army', 'clearedStages', 'victory', 'achievements',
           'claimedAchievements', 'daily', 'chronicle', 'startedAt',
           'endlessMode', 'legacyMultiplier', 'totalClicks',
-          'totalBattlesWon', 'activeEdicts', 'caravan'
+          'totalBattlesWon', 'activeEdicts', 'caravan', 'crucible'
         ])
         && st.resources is map
         && st.buildings is map
@@ -94,6 +148,7 @@ service cloud.firestore {
         && st.daily is map
         && st.activeEdicts is map
         && st.caravan is map
+        && isValidCrucibleState(st.crucible)
         && st.population is number && st.population >= 0 && st.population <= 10000000
         && st.idle is number && st.idle >= 0 && st.idle <= 10000000
         && st.land is number && st.land >= 1 && st.land <= 10000000

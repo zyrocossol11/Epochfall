@@ -22,14 +22,40 @@ import {
   UNIT_MAP,
   UNITS,
 } from './catalog';
+import {
+  getStanceMatch,
+  POWER_UP_STAMINA_COST,
+  RELIC_MAP,
+  SEASONS,
+  STAGE_SOULS_PROFILES,
+  STANCE_META,
+} from './crucibleData';
+import {
+  buildSoulsBattle,
+  calculateOathstoneReward,
+  createInitialCrucibleState,
+  getCrucibleBonuses,
+  getResolveState,
+  getScaledTechCost,
+  getTormentMultiplier,
+  pillageSettlement,
+  pushBattleFloat,
+  pushBattleSpark,
+  sanitizeCrucibleState,
+  spawnNextRaid,
+  stepCrucibleTick,
+  triggerCycleFall,
+} from './crucibleEngine';
 import { getUtcDateKey, sanitizeEmpireName } from './format';
 import type {
   ActiveBattle,
   AfkReport,
   BasicResourceKey,
+  BloodstainState,
   BuildingId,
   CaravanOffer,
   ChronicleEntry,
+  CrucibleState,
   DailyChallenge,
   DailyGoalType,
   EmpireState,
@@ -48,6 +74,31 @@ import type {
   TreatyType,
   UnitId,
 } from './types';
+
+export {
+  applyWorkerPreset,
+  buyPyreUpgrade,
+  calculateOathstoneReward,
+  defendRaidBehindWalls,
+  dismissMigratedNotice,
+  drinkCrimsonFlask,
+  estimateWallDefenseOutcome,
+  getCrucibleBonuses,
+  getResolveState,
+  getScaledTechCost,
+  getTormentMultiplier,
+  payRaidTribute,
+  resolveDilemmaChoice,
+  setBattleStance,
+  toggleBattlePause,
+  toggleBattleSlowMo,
+  toggleHearth,
+  toggleNextTorment,
+  toggleRelicEquip,
+  triggerDeflect,
+  triggerRiposte,
+  useRecallBell,
+} from './crucibleEngine';
 
 function emptyResources(): Record<ResourceKey, number> {
   return {
@@ -131,6 +182,8 @@ export function createInitialState(
     totalClears: number;
     fastestClearSec: number;
     dailyScore: number;
+    crucible?: Partial<CrucibleState>;
+    startChronicle?: string;
   }
 ): EmpireState {
   const ascensions = carry?.ascensions ?? 0;
@@ -164,9 +217,10 @@ export function createInitialState(
     id: `c_${nowMs}_0`,
     at: nowMs,
     text:
-      ascensions > 0
+      carry?.startChronicle ??
+      (ascensions > 0
         ? `Cycle ${ascensions + 1} dawns for ${sanitizeEmpireName(empireName)} (${legacyMultiplier}× legacy).`
-        : `${sanitizeEmpireName(empireName)} lights its first hearth along the river valley.`,
+        : `${sanitizeEmpireName(empireName)} lights its first hearth along the ash-choked valley.`),
     tone: 'neutral',
   };
 
@@ -220,6 +274,7 @@ export function createInitialState(
     activeEdicts: {
       harvestFestivalUntil: 0,
     },
+    crucible: createInitialCrucibleState(carry?.crucible, false),
     totalClicks: 0,
     totalBattlesWon: 0,
   };
@@ -251,15 +306,26 @@ export function getModifiers(state: EmpireState, nowMs: number = Date.now()): Gl
   const harvestFestivalActive = state.activeEdicts.harvestFestivalUntil > nowMs;
   const resourceMult = Object.fromEntries(RESOURCES.map((r) => [r.key, 1])) as Record<ResourceKey, number>;
 
-  let allProdMult = state.legacyMultiplier;
+  const cb = getCrucibleBonuses(state.crucible, nowMs);
+  const seasonDef = SEASONS[state.crucible.season];
+  const blizzardDrag = state.crucible.blizzardActive ? 0.8 : 1;
+
+  // Steepened multi-week pace tempered by Ashen Pyre & Relics
+  let allProdMult = state.legacyMultiplier * 0.62 * cb.prodMult;
   if (has('steamFoundry')) allProdMult *= 1.35;
   if (harvestFestivalActive) allProdMult *= 1.4;
 
-  // Morale scaling: 0.65× at 0 morale, 1.0× at 70 morale, 1.18× at 100 morale
+  // Morale scaling: 0.58× at 0 morale, 1.0× at 70 morale, 1.16× at 100 morale
   const moraleFactor = state.morale >= 70
-    ? 1 + ((state.morale - 70) / 30) * 0.18
-    : 0.65 + (state.morale / 70) * 0.35;
+    ? 1 + ((state.morale - 70) / 30) * 0.16
+    : 0.58 + (state.morale / 70) * 0.42;
   allProdMult *= moraleFactor;
+
+  resourceMult.food *= seasonDef.foodMult * cb.foodMult * blizzardDrag;
+  resourceMult.wood *= seasonDef.woodMult * blizzardDrag;
+  resourceMult.stone *= seasonDef.stoneMult;
+  resourceMult.knowledge *= cb.knowledgeMult;
+  resourceMult.gold *= cb.goldMult;
 
   if (has('agriculture')) resourceMult.food *= 1.25;
   if (has('carpentry')) resourceMult.wood *= 1.2;
@@ -283,8 +349,8 @@ export function getModifiers(state: EmpireState, nowMs: number = Date.now()): Gl
     }
   }
 
-  let armyAttackMult = state.legacyMultiplier;
-  let armyHpMult = state.legacyMultiplier;
+  let armyAttackMult = state.legacyMultiplier * cb.attackMult;
+  let armyHpMult = state.legacyMultiplier * cb.hpMult;
   if (has('bronzeWorking')) armyAttackMult *= 1.18;
   if (has('fortifications')) armyHpMult *= 1.2;
   if (has('standingArmy')) {
@@ -307,7 +373,7 @@ export function getModifiers(state: EmpireState, nowMs: number = Date.now()): Gl
   let artilleryMult = 1;
   if (has('siegeEngineering')) artilleryMult *= 1.4;
 
-  let doomRateMult = 1;
+  let doomRateMult = cb.doomMult * (state.crucible.season === 'ashWinter' ? 1.15 : 1) * (state.crucible.blizzardActive ? 1.18 : 1);
   if (has('embassies')) doomRateMult *= 0.8;
   if (has('astralSovereignty')) doomRateMult *= 0.75;
 
@@ -344,9 +410,11 @@ export function getModifiers(state: EmpireState, nowMs: number = Date.now()): Gl
   moraleBonus += (state.jobs.apothecary ?? 0) * (JOB_MAP.apothecary.moraleBonus ?? 0);
   moraleBonus += (state.jobs.cleric ?? 0) * (JOB_MAP.cleric.moraleBonus ?? 0);
 
-  const gatherMult = (1 + state.shop.gatherBoostLevel * 0.35) * (1 + (state.epoch - 1) * 0.25) * state.legacyMultiplier;
+  moraleBonus += cb.moraleDelta;
+
+  const gatherMult = (1 + state.shop.gatherBoostLevel * 0.35) * (1 + (state.epoch - 1) * 0.22) * state.legacyMultiplier;
   const critChance = Math.min(0.45, 0.08 + state.shop.gatherBoostLevel * 0.03);
-  const storageMult = has('masonry') ? 1.3 : 1;
+  const storageMult = (has('masonry') ? 1.3 : 1) * cb.storageMult;
   const foodUpkeepMult = has('stateGranaries') ? 0.75 : 1;
   const goldUpkeepMult = has('feudalLevy') ? 0.8 : 1;
   const armyCostMult = has('feudalLevy') ? 0.75 : 1;
@@ -512,21 +580,66 @@ export function getRates(state: EmpireState, nowMs: number = Date.now()): RateSu
   const armyAttack = Math.round(rawAttack * mods.armyAttackMult);
   const armyHp = Math.round(rawHp * mods.armyHpMult);
 
+  const cb = getCrucibleBonuses(state.crucible, nowMs);
+  const seasonDef = SEASONS[state.crucible.season];
+  const blizzardDrag = state.crucible.blizzardActive ? 0.8 : 1;
+  const baseFuelPerPop = seasonDef.fuelPerPop * (state.crucible.blizzardActive ? 1.55 : 1) * cb.fuelMult;
+  const fuelNeeded = state.population * baseFuelPerPop;
+  const woodFuelPerSec = state.crucible.hearthLit ? Number(fuelNeeded.toFixed(2)) : 0;
+  if (woodFuelPerSec > 0) {
+    net.wood -= woodFuelPerSec;
+  }
+  const freezing = fuelNeeded > 0.01 && (!state.crucible.hearthLit || (state.resources.wood <= 0.1 && net.wood < 0));
+
   const graveCap = (state.buildings.graveyard ?? 0) * 40 + (state.jobs.apothecary ?? 0) * 12;
   const unburiedExcess = Math.max(0, state.corpses - graveCap);
-  const plagueRisk = unburiedExcess >= 5;
+  const plagueRisk = unburiedExcess >= 4;
   const famine = state.resources.food <= 0.1 && net.food < -0.05;
 
-  const taxMorale = state.taxMode === 'low' ? 12 : state.taxMode === 'balanced' ? 0 : -18;
-  const crowdingPenalty = Math.max(0, Math.floor((state.population - 12) * 0.25));
-  const corpsePenalty = Math.min(30, unburiedExcess * 1.4);
-  const faminePenalty = famine ? 22 : 0;
-  const moraleTarget = Math.max(10, Math.min(100, Math.round(74 + taxMorale + mods.moraleBonus - crowdingPenalty - corpsePenalty - faminePenalty)));
+  const rawBlightGain =
+    (unburiedExcess * 0.32 +
+      (famine ? 1.4 : 0) +
+      (freezing ? 2.1 : 0) +
+      (state.crucible.blizzardActive ? 0.65 : 0) +
+      state.epoch * 0.12 +
+      cb.blightFlatPerMin) *
+    cb.blightRateMult;
+  const blightCleanse = (state.jobs.apothecary ?? 0) * 0.65 + (state.jobs.cleric ?? 0) * 0.42 + (state.buildings.apothecary ?? 0) * 0.25;
+  const blightPerMin = Number((rawBlightGain - blightCleanse).toFixed(2));
+
+  const clericCalming = Math.max(0.45, 1 - (state.jobs.cleric ?? 0) * 0.04);
+  const corruptionTarget = Math.round(
+    Math.max(0, Math.min(100, cb.corruptionFloor + (state.crucible.zealotry >= 55 ? -10 : 0) - (state.jobs.cleric ?? 0) * 2))
+  );
+  const zealotryTarget = Math.round(
+    Math.max(
+      0,
+      Math.min(
+        100,
+        14 +
+          (state.jobs.cleric ?? 0) * 9 +
+          (state.buildings.temple ?? 0) * 7 +
+          (state.taxMode === 'heavy' ? 8 : 0) -
+          (state.jobs.scholar ?? 0) * 4
+      )
+    )
+  );
+  const wallDefense = Math.round(
+    (state.buildings.watchtower ?? 0) * 55 + (state.buildings.citadel ?? 0) * 185 + (state.techs.includes('fortifications') ? 75 : 0)
+  );
+
+  const taxMorale = state.taxMode === 'low' ? 12 : state.taxMode === 'balanced' ? 0 : -20;
+  const crowdingPenalty = Math.max(0, Math.floor((state.population - 10) * 0.3));
+  const corpsePenalty = Math.min(34, unburiedExcess * 1.6);
+  const faminePenalty = famine ? 24 : 0;
+  const freezePenalty = freezing ? 20 : 0;
+  const moraleTarget = Math.max(
+    5,
+    Math.min(100, Math.round(70 + taxMorale + mods.moraleBonus - crowdingPenalty - corpsePenalty - faminePenalty - freezePenalty))
+  );
   const unrest = state.morale < 42;
 
-  // Doom acceleration slows with clerics, techs, and allied factions; paused in endless mode after clearing boss
-  const clericCalming = Math.max(0.45, 1 - (state.jobs.cleric ?? 0) * 0.04);
-  const baseDoomPerMin = state.victory.bossCleared && state.endlessMode ? 0 : 0.35 + (state.epoch - 1) * 0.22;
+  const baseDoomPerMin = state.victory.bossCleared && state.endlessMode ? 0 : 0.44 + (state.epoch - 1) * 0.28;
   const doomPerMin = Number((baseDoomPerMin * mods.doomRateMult * clericCalming).toFixed(2));
 
   const buildingTotal = Object.values(state.buildings).reduce((sum, n) => sum + n, 0);
@@ -542,7 +655,8 @@ export function getRates(state: EmpireState, nowMs: number = Date.now()): RateSu
       state.clearedStages.length * 140 +
       armyAttack * 3.5 +
       armyHp * 0.8 +
-      state.epoch * 120
+      state.epoch * 120 +
+      wallDefense * 0.6
   );
 
   return {
@@ -562,6 +676,16 @@ export function getRates(state: EmpireState, nowMs: number = Date.now()): RateSu
     armyAttack,
     armyHp,
     armyCount,
+    woodFuelPerSec,
+    freezing,
+    blightPerMin,
+    corruptionTarget,
+    zealotryTarget,
+    wallDefense,
+    seasonFoodMult: Number((seasonDef.foodMult * blizzardDrag).toFixed(2)),
+    seasonWoodMult: Number((seasonDef.woodMult * blizzardDrag).toFixed(2)),
+    oathstoneProjection: calculateOathstoneReward(state),
+    tormentMult: getTormentMultiplier(state.crucible.activeTorments),
   };
 }
 
@@ -569,10 +693,11 @@ export function getScaledBuildingCost(id: BuildingId, owned: number, count: numb
   const def = BUILDING_MAP[id];
   const result: PartialCost = {};
   if (count <= 0) return result;
+  const growth = Math.min(1.42, def.costGrowth + 0.08);
   for (const [k, base] of Object.entries(def.baseCost)) {
     const rk = k as ResourceKey;
     const bVal = (base ?? 0) * costMult;
-    const sum = bVal * ((Math.pow(def.costGrowth, owned) * (Math.pow(def.costGrowth, count) - 1)) / (def.costGrowth - 1));
+    const sum = bVal * ((Math.pow(growth, owned) * (Math.pow(growth, count) - 1)) / (growth - 1));
     result[rk] = Math.ceil(sum);
   }
   return result;
@@ -779,7 +904,8 @@ export function unlockTech(state: EmpireState, techId: string, nowMs: number = D
   if (status === 'researched') return { state, ok: false, reason: 'Researched' };
   if (status === 'exclusive_locked') return { state, ok: false, reason: 'Locked by opposing doctrine' };
   if (status === 'locked') return { state, ok: false, reason: 'Prerequisites required' };
-  const afford = canAfford(state.resources, def.cost);
+  const scaledCost = getScaledTechCost(def.cost, def.tier);
+  const afford = canAfford(state.resources, scaledCost);
   if (!afford.ok && afford.missing) {
     return { state, ok: false, reason: `Needs ${afford.missing.need} ${afford.missing.key}` };
   }
@@ -805,7 +931,7 @@ export function unlockTech(state: EmpireState, techId: string, nowMs: number = D
     state: {
       ...state,
       epoch: nextEpoch,
-      resources: spendCost(state.resources, def.cost),
+      resources: spendCost(state.resources, scaledCost),
       techs: [...state.techs, techId],
       doctrines: nextDoctrines,
       daily: bumpDaily(state, 'tech', 1),
@@ -956,43 +1082,13 @@ export function startBattle(state: EmpireState, stageIndex: number, nowMs: numbe
   if (stageIndex > unlocked) return { battle: null, reason: 'Clear previous stage first' };
   const rates = getRates(state, nowMs);
   if (rates.armyCount <= 0) return { battle: null, reason: 'Recruit troops first' };
+  return { battle: buildSoulsBattle(state, rates, stageIndex, false, nowMs) };
+}
 
-  return {
-    battle: {
-      stageIndex,
-      isBoss: stage.isBoss,
-      playerHp: rates.armyHp,
-      playerMaxHp: rates.armyHp,
-      enemyHp: stage.enemyHp,
-      enemyMaxHp: stage.enemyHp,
-      bossPhase: 1,
-      telegraphTimer: stage.telegraphInterval * 0.75,
-      telegraphWindup: 0,
-      telegraphActive: false,
-      telegraphLabel: stage.telegraphName,
-      telegraphDamage: stage.telegraphDamage,
-      staggerTimer: 0,
-      ashBurnTimer: 0,
-      shieldWallTimer: 0,
-      warHornTimer: 0,
-      astralAegisTimer: 0,
-      cooldowns: {
-        shieldWall: 0,
-        artillery: 0,
-        apothecaryField: 0,
-        warHorn: 0,
-        astralAegis: 0,
-      },
-      elapsedSec: 0,
-      startingUnits: rates.armyCount,
-      outcome: 'ongoing',
-      outcomeDelay: 0,
-      casualties: 0,
-      playerHitFlash: 0,
-      enemyHitFlash: 0,
-      screenTrauma: 0,
-    },
-  };
+export function startRaidBattle(state: EmpireState, nowMs: number = Date.now()): { battle: ActiveBattle | null; reason?: string } {
+  const rates = getRates(state, nowMs);
+  if (rates.armyCount <= 0) return { battle: null, reason: 'Recruit troops to sally forth' };
+  return { battle: buildSoulsBattle(state, rates, Math.min(7, state.epoch), true, nowMs) };
 }
 
 export function triggerPowerUp(
@@ -1001,35 +1097,56 @@ export function triggerPowerUp(
   powerUpId: PowerUpId,
   nowMs: number = Date.now()
 ): { state: EmpireState; battle: ActiveBattle; fired: boolean; event?: SimEvent; reason?: string } {
-  if (battle.outcome !== 'ongoing') return { state, battle, fired: false };
+  if (battle.outcome !== 'ongoing' || battle.paused) return { state, battle, fired: false };
+  if (battle.playerStaggerTimer > 0) return { state, battle, fired: false, reason: 'Guard broken!' };
   if (battle.cooldowns[powerUpId] > 0) return { state, battle, fired: false, reason: 'Recharging' };
+  const staminaCost = POWER_UP_STAMINA_COST[powerUpId] ?? 0;
+  if (battle.playerStamina < staminaCost) {
+    return { state, battle, fired: false, reason: `Needs ${staminaCost} Stamina` };
+  }
   const def = POWER_UP_MAP[powerUpId];
   const mods = getModifiers(state, nowMs);
   const rates = getRates(state, nowMs);
+  const cb = getCrucibleBonuses(state.crucible, nowMs);
   const cd = Number((def.cooldownSec * mods.cooldownMult).toFixed(1));
 
   const nextBattle: ActiveBattle = {
     ...battle,
+    playerStamina: Math.max(0, battle.playerStamina - staminaCost),
     cooldowns: { ...battle.cooldowns, [powerUpId]: cd },
+    floatingTexts: [...battle.floatingTexts],
+    sparkBursts: [...battle.sparkBursts],
   };
   let nextState = state;
   let event: SimEvent = { type: 'powerup', powerUpId, label: def.name };
 
   if (powerUpId === 'shieldWall') {
-    nextBattle.shieldWallTimer = 3.2;
+    nextBattle.shieldWallTimer = 3.0;
+    nextBattle.playerPosture = Math.max(0, nextBattle.playerPosture - 24);
+    pushBattleFloat(nextBattle, 'SHIELD WALL', 'player', 'neutral');
   } else if (powerUpId === 'artillery') {
-    const burst = Math.round(Math.max(45, rates.armyAttack * 4.4) * mods.artilleryMult * (battle.staggerTimer > 0 ? 1.35 : 1));
+    const burst = Math.round(Math.max(52, rates.armyAttack * 4.1) * mods.artilleryMult * (battle.staggerTimer > 0 ? 1.35 : 1));
+    const postureHit = Math.round(28 * cb.postureDamageMult);
     nextBattle.enemyHp = Math.max(0, nextBattle.enemyHp - burst);
-    nextBattle.enemyHitFlash = 0.14;
-    nextBattle.screenTrauma = Math.min(1, nextBattle.screenTrauma + 0.55);
+    nextBattle.enemyPosture = Math.min(nextBattle.enemyMaxPosture, nextBattle.enemyPosture + postureHit);
+    nextBattle.enemyHitFlash = 0.2;
+    nextBattle.hitStopTimer = 0.045;
+    nextBattle.screenTrauma = Math.min(1, nextBattle.screenTrauma + 0.58);
+    pushBattleFloat(nextBattle, `VOLLEY -${burst}`, 'enemy', 'gold');
+    pushBattleSpark(nextBattle, 0.72, 0.52, '#E08E45', 14);
     event = { type: 'hitEnemy', powerUpId, label: `Artillery -${burst}`, value: burst, crit: true };
   } else if (powerUpId === 'apothecaryField') {
-    const heal = Math.round(nextBattle.playerMaxHp * 0.24);
+    const heal = Math.round(nextBattle.playerMaxHp * 0.2);
     nextBattle.playerHp = Math.min(nextBattle.playerMaxHp, nextBattle.playerHp + heal);
     nextBattle.ashBurnTimer = 0;
-    event = { type: 'powerup', powerUpId, label: `+${heal} HP`, value: heal, tone: 'good' };
+    nextBattle.blightDotTimer = 0;
+    pushBattleFloat(nextBattle, `+${heal} PURGE`, 'player', 'emerald');
+    event = { type: 'powerup', powerUpId, label: `+${heal} HP · Blight purged`, value: heal, tone: 'good' };
   } else if (powerUpId === 'warHorn') {
     nextBattle.warHornTimer = 6.0;
+    nextBattle.playerResolve = Math.min(100, nextBattle.playerResolve + 18);
+    nextBattle.resolveState = getResolveState(nextBattle.playerResolve);
+    pushBattleFloat(nextBattle, 'WAR HORN +RESOLVE', 'player', 'gold');
   } else if (powerUpId === 'astralAegis') {
     if (state.shop.astralAegisCharges <= 0) {
       return { state, battle, fired: false, reason: 'No charges (buy in Shop)' };
@@ -1038,14 +1155,19 @@ export function triggerPowerUp(
       ...state,
       shop: { ...state.shop, astralAegisCharges: state.shop.astralAegisCharges - 1 },
     };
-    const heal = Math.round(nextBattle.playerMaxHp * 0.18);
-    const burst = Math.round(Math.max(90, rates.armyAttack * 5.2));
+    const heal = Math.round(nextBattle.playerMaxHp * 0.16);
+    const burst = Math.round(Math.max(95, rates.armyAttack * 4.8));
     nextBattle.playerHp = Math.min(nextBattle.playerMaxHp, nextBattle.playerHp + heal);
-    nextBattle.astralAegisTimer = 4.0;
+    nextBattle.astralAegisTimer = 3.6;
     nextBattle.ashBurnTimer = 0;
+    nextBattle.blightDotTimer = 0;
     nextBattle.enemyHp = Math.max(0, nextBattle.enemyHp - burst);
-    nextBattle.enemyHitFlash = 0.18;
-    nextBattle.screenTrauma = Math.min(1, nextBattle.screenTrauma + 0.7);
+    nextBattle.enemyPosture = Math.min(nextBattle.enemyMaxPosture, nextBattle.enemyPosture + Math.round(32 * cb.postureDamageMult));
+    nextBattle.enemyHitFlash = 0.24;
+    nextBattle.hitStopTimer = 0.06;
+    nextBattle.screenTrauma = Math.min(1, nextBattle.screenTrauma + 0.72);
+    pushBattleFloat(nextBattle, `AEGIS -${burst}`, 'enemy', 'gold');
+    pushBattleSpark(nextBattle, 0.7, 0.5, '#F5C451', 18);
     event = { type: 'hitEnemy', powerUpId, label: `Astral Aegis -${burst}`, value: burst, crit: true };
   }
 
@@ -1071,27 +1193,72 @@ export function stepBattle(
   rawDt: number,
   nowMs: number = Date.now()
 ): { state: EmpireState; battle: ActiveBattle; events: SimEvent[] } {
-  const dt = Math.min(0.05, Math.max(0, rawDt));
+  const unscaledDt = Math.min(0.05, Math.max(0, rawDt));
   const events: SimEvent[] = [];
+
   if (battle.outcome !== 'ongoing') {
     return {
       state,
       battle: {
         ...battle,
-        outcomeDelay: Math.max(0, battle.outcomeDelay - dt),
-        playerHitFlash: Math.max(0, battle.playerHitFlash - dt),
-        enemyHitFlash: Math.max(0, battle.enemyHitFlash - dt),
-        screenTrauma: Math.max(0, battle.screenTrauma - dt * 1.6),
+        outcomeDelay: Math.max(0, battle.outcomeDelay - unscaledDt),
+        playerHitFlash: Math.max(0, battle.playerHitFlash - unscaledDt * 2.5),
+        enemyHitFlash: Math.max(0, battle.enemyHitFlash - unscaledDt * 2.5),
+        screenTrauma: Math.max(0, battle.screenTrauma - unscaledDt * 1.6),
+        floatingTexts: battle.floatingTexts
+          .map((t) => ({ ...t, age: t.age + unscaledDt }))
+          .filter((t) => t.age < t.ttl),
+        sparkBursts: battle.sparkBursts
+          .map((s) => ({ ...s, age: s.age + unscaledDt }))
+          .filter((s) => s.age < s.ttl),
       },
       events,
     };
   }
 
-  const stage = STAGES[battle.stageIndex];
+  if (battle.paused) {
+    return { state, battle, events };
+  }
+
+  // Hit-stop freeze frames hold combat simulation briefly for crisp parry/riposte impact
+  if (battle.hitStopTimer > 0) {
+    return {
+      state,
+      battle: {
+        ...battle,
+        hitStopTimer: Math.max(0, battle.hitStopTimer - unscaledDt),
+        screenTrauma: Math.max(0, battle.screenTrauma - unscaledDt * 0.4),
+      },
+      events,
+    };
+  }
+
+  const cb = getCrucibleBonuses(state.crucible, nowMs);
+  let focus = battle.focus;
+  let slowMoActive = battle.slowMoActive;
+  if (slowMoActive) {
+    focus = Math.max(0, focus - (22 / cb.focusEfficiency) * unscaledDt);
+    if (focus <= 0.1) {
+      slowMoActive = false;
+    }
+  } else {
+    focus = Math.min(100, focus + 6.5 * cb.focusEfficiency * unscaledDt);
+  }
+  const dt = unscaledDt * (slowMoActive ? 0.35 : 1);
+
+  const stage = STAGES[battle.stageIndex] ?? STAGES[0];
+  const prof = STAGE_SOULS_PROFILES[battle.stageIndex] ?? STAGE_SOULS_PROFILES[0];
   const mods = getModifiers(state, nowMs);
   const rates = getRates(state, nowMs);
+  const ngScale = Math.pow(1.42, state.victory.totalClears);
+  const prevResolveState = battle.resolveState;
+  const prevStagger = battle.staggerTimer;
+  let nextState = state;
+
   const next: ActiveBattle = {
     ...battle,
+    focus,
+    slowMoActive,
     elapsedSec: battle.elapsedSec + dt,
     cooldowns: {
       shieldWall: Math.max(0, battle.cooldowns.shieldWall - dt),
@@ -1104,149 +1271,455 @@ export function stepBattle(
     warHornTimer: Math.max(0, battle.warHornTimer - dt),
     astralAegisTimer: Math.max(0, battle.astralAegisTimer - dt),
     staggerTimer: Math.max(0, battle.staggerTimer - dt),
+    playerStaggerTimer: Math.max(0, battle.playerStaggerTimer - dt),
+    parryWindowTimer: Math.max(0, battle.parryWindowTimer - dt),
+    parryRecoveryTimer: Math.max(0, battle.parryRecoveryTimer - dt),
+    guardActiveTimer: Math.max(0, battle.guardActiveTimer - dt),
+    flaskLockTimer: Math.max(0, battle.flaskLockTimer - dt),
     ashBurnTimer: Math.max(0, battle.ashBurnTimer - dt),
-    playerHitFlash: Math.max(0, battle.playerHitFlash - dt),
-    enemyHitFlash: Math.max(0, battle.enemyHitFlash - dt),
-    screenTrauma: Math.max(0, battle.screenTrauma - dt * 1.8),
+    blightDotTimer: Math.max(0, battle.blightDotTimer - dt),
+    playerHitFlash: Math.max(0, battle.playerHitFlash - unscaledDt * 2.8),
+    enemyHitFlash: Math.max(0, battle.enemyHitFlash - unscaledDt * 2.8),
+    screenTrauma: Math.max(0, battle.screenTrauma - unscaledDt * 1.9),
+    floatingTexts: battle.floatingTexts
+      .map((t) => ({ ...t, age: t.age + unscaledDt }))
+      .filter((t) => t.age < t.ttl),
+    sparkBursts: battle.sparkBursts
+      .map((s) => ({ ...s, age: s.age + unscaledDt }))
+      .filter((s) => s.age < s.ttl),
   };
+
+  if (prevStagger > 0 && next.staggerTimer <= 0) {
+    next.riposteReady = false;
+    next.enemyPosture = Math.round(next.enemyMaxPosture * 0.25);
+  }
+
+  // Stamina & posture recovery
+  const stanceMeta = STANCE_META[next.playerStance];
+  const winterStamMult = state.crucible.season === 'ashWinter' ? 0.85 : 1;
+  const guardStamMult = next.guardActiveTimer > 0 || next.playerStaggerTimer > 0 ? 0.35 : 1;
+  next.playerStamina = Math.min(
+    next.playerMaxStamina,
+    next.playerStamina + 18 * stanceMeta.staminaRegenMult * cb.staminaRegenMult * winterStamMult * guardStamMult * dt
+  );
+  if (next.playerStaggerTimer <= 0) {
+    next.playerPosture = Math.max(0, next.playerPosture - 9.5 * dt);
+  } else if (next.playerStaggerTimer <= dt) {
+    next.playerPosture = 0;
+  }
+
+  // Enemy posture decays faster when healthy (Sekiro-style HP-coupled poise)
+  const enemyHpRatio = next.enemyHp / Math.max(1, next.enemyMaxHp);
+  if (next.staggerTimer <= 0 && !next.telegraphActive) {
+    const poiseDecayScale = enemyHpRatio > 0.75 ? 1 : enemyHpRatio > 0.45 ? 0.55 : 0.22;
+    next.enemyPosture = Math.max(0, next.enemyPosture - next.enemyPostureRegen * poiseDecayScale * dt);
+  }
 
   // Verdant League coalition passive healing in boss battle
   if (next.isBoss && mods.bossRegenPerSec > 0) {
     next.playerHp = Math.min(next.playerMaxHp, next.playerHp + next.playerMaxHp * mods.bossRegenPerSec * dt);
   }
 
-  // Boss 3-phase shift
-  if (next.isBoss) {
-    const ratio = next.enemyHp / next.enemyMaxHp;
-    const targetPhase: 1 | 2 | 3 = ratio <= 0.33 ? 3 : ratio <= 0.66 ? 2 : 1;
+  // Phase shifts (3-phase World-Eater + 2-phase Gatekeepers)
+  if (next.maxPhases === 3) {
+    const targetPhase: 1 | 2 | 3 = enemyHpRatio <= 0.33 ? 3 : enemyHpRatio <= 0.66 ? 2 : 1;
     if (targetPhase > next.bossPhase) {
       next.bossPhase = targetPhase;
-      next.screenTrauma = 0.85;
+      next.screenTrauma = 0.9;
+      next.hitStopTimer = 0.08;
+      if (prof.phaseStances?.[targetPhase - 1]) {
+        next.enemyStance = prof.phaseStances[targetPhase - 1];
+      }
       if (targetPhase === 2) {
         next.ashBurnTimer = 6;
+        pushBattleFloat(next, 'PHASE II · ASH STORM', 'center', 'crimson');
         events.push({ type: 'phase', label: 'Phase II: Ash Storm' });
       } else {
+        pushBattleFloat(next, 'PHASE III · ECLIPSE CORE', 'center', 'crimson');
         events.push({ type: 'phase', label: 'Phase III: Eclipse Core' });
       }
     }
+  } else if (next.maxPhases === 2) {
+    const targetPhase: 1 | 2 = enemyHpRatio <= 0.5 ? 2 : 1;
+    if (targetPhase > next.bossPhase) {
+      next.bossPhase = targetPhase;
+      next.screenTrauma = 0.8;
+      next.hitStopTimer = 0.07;
+      if (prof.phaseStances?.[1]) {
+        next.enemyStance = prof.phaseStances[1];
+      }
+      pushBattleFloat(next, 'PHASE II · ENRAGED', 'center', 'crimson');
+      events.push({ type: 'phase', label: `${next.enemyName} enters Phase II!` });
+    }
   }
 
-  // Player army DPS
-  const hornMult = next.warHornTimer > 0 ? 1.55 : 1;
-  const staggerMult = next.staggerTimer > 0 ? 1.35 : 1;
-  const effectivePlayerDps = Math.max(2, rates.armyAttack * hornMult * staggerMult);
+  // Player army DPS (armor, stance triangle, resolve state, stagger/horn)
+  const stanceMatch = getStanceMatch(next.playerStance, next.enemyStance);
+  const stanceDmgMult = stanceMatch === 'advantage' ? 1.28 : stanceMatch === 'countered' ? 0.74 : 1;
+  const effectiveArmor = Math.max(0, next.enemyArmor - (next.playerStance === 'breaker' ? 0.24 : 0));
+  const resolveDmgMult =
+    next.resolveState === 'stalwart' ? 1.25 : next.resolveState === 'shaken' ? 0.84 : next.resolveState === 'routing' ? 0.6 : 1;
+  const lockDmgMult = next.playerStaggerTimer > 0 || next.flaskLockTimer > 0 ? 0.25 : 1;
+  const hornMult = next.warHornTimer > 0 ? 1.48 : 1;
+  const staggerMult = next.staggerTimer > 0 ? 1.4 : 1;
+  const stanceAtkMult = next.playerStance === 'breaker' ? 1.14 : next.playerStance === 'flank' ? 1.06 : 0.92;
+  const effectivePlayerDps = Math.max(
+    2,
+    rates.armyAttack * stanceAtkMult * stanceDmgMult * (1 - effectiveArmor) * resolveDmgMult * lockDmgMult * hornMult * staggerMult
+  );
   next.enemyHp = Math.max(0, next.enemyHp - effectivePlayerDps * dt);
 
-  // Enemy DPS & telegraphed heavy strike
-  const dmgReduction = next.astralAegisTimer > 0 ? 0.1 : next.shieldWallTimer > 0 ? 0.2 : 1;
-  const phaseDpsMult = next.isBoss ? (next.bossPhase === 3 ? 1.35 : next.bossPhase === 2 ? 1.16 : 1) : 1;
-  const enemyDps = next.staggerTimer > 0 ? stage.enemyDps * 0.45 : stage.enemyDps * phaseDpsMult;
-  const burnDps = next.ashBurnTimer > 0 ? next.playerMaxHp * 0.025 : 0;
-  next.playerHp = Math.max(0, next.playerHp - (enemyDps + burnDps) * dmgReduction * dt);
+  if (next.staggerTimer <= 0 && next.playerStaggerTimer <= 0) {
+    const postureBuild =
+      (4.2 + Math.min(10, rates.armyAttack / Math.max(12, next.enemyDps * 0.45))) *
+      stanceMeta.postureOutMult *
+      (stanceMatch === 'advantage' ? 1.3 : 1) *
+      cb.postureDamageMult;
+    next.enemyPosture = Math.min(next.enemyMaxPosture, next.enemyPosture + postureBuild * dt);
+  }
 
+  // Watchtower / Citadel support volley during wall raid defense
+  if (next.isRaidDefense && rates.wallDefense > 0) {
+    next.watchtowerVolleyTimer -= dt;
+    if (next.watchtowerVolleyTimer <= 0) {
+      next.watchtowerVolleyTimer = 4.2;
+      const volleyDmg = Math.round(rates.wallDefense * 0.72);
+      next.enemyHp = Math.max(0, next.enemyHp - volleyDmg);
+      next.enemyPosture = Math.min(next.enemyMaxPosture, next.enemyPosture + 14);
+      next.enemyHitFlash = 0.14;
+      pushBattleFloat(next, `TOWERS -${volleyDmg}`, 'enemy', 'gold');
+      pushBattleSpark(next, 0.72, 0.44, '#D9822B', 8);
+    }
+  }
+
+  // Enemy passive DPS & DoTs
+  const phaseMult = next.bossPhase === 3 ? 1.32 : next.bossPhase === 2 ? 1.15 : 1;
+  const passiveMit =
+    next.astralAegisTimer > 0
+      ? 0.08
+      : next.shieldWallTimer > 0
+      ? 0.24
+      : next.playerStaggerTimer > 0
+      ? 1.4
+      : stanceMeta.guardMult;
+  const baseEnemyDps = next.staggerTimer > 0 ? next.enemyDps * 0.12 : next.enemyDps * phaseMult;
+  const burnDps = next.ashBurnTimer > 0 ? next.playerMaxHp * 0.024 : 0;
+  const blightDps = next.blightDotTimer > 0 ? next.playerMaxHp * 0.022 : 0;
+  next.playerHp = Math.max(0, next.playerHp - (baseEnemyDps * passiveMit + burnDps + blightDps) * dt);
+
+  // Trigger enemy stagger if posture filled from hits/volleys
+  const checkEnemyStagger = () => {
+    if (next.staggerTimer <= 0 && next.enemyPosture >= next.enemyMaxPosture) {
+      next.enemyPosture = next.enemyMaxPosture;
+      next.staggerTimer = 2.8;
+      next.riposteReady = true;
+      next.telegraphActive = false;
+      next.telegraphTimer = Math.max(3.2, next.telegraphInterval / phaseMult);
+      next.hitStopTimer = 0.075;
+      next.screenTrauma = Math.min(1, next.screenTrauma + 0.65);
+      pushBattleFloat(next, 'STAGGERED · RIPOSTE!', 'center', 'gold');
+      pushBattleSpark(next, 0.7, 0.54, '#F5C451', 16);
+      events.push({ type: 'guardBreak', label: 'Enemy posture shattered! Strike Riposte!', tone: 'good' });
+    }
+  };
+  checkEnemyStagger();
+
+  // Enemy telegraphed intent lifecycle
   if (next.telegraphActive) {
     next.telegraphWindup -= dt;
     if (next.telegraphWindup <= 0) {
       next.telegraphActive = false;
-      next.telegraphTimer = Math.max(3.2, stage.telegraphInterval / phaseDpsMult);
-      const mitigated = Math.round(next.telegraphDamage * dmgReduction);
-      next.playerHp = Math.max(0, next.playerHp - mitigated);
-      if (next.shieldWallTimer > 0 || next.astralAegisTimer > 0) {
-        const reflect = Math.round(next.telegraphDamage * 0.5);
-        next.enemyHp = Math.max(0, next.enemyHp - reflect);
-        next.staggerTimer = 3.0;
-        next.enemyHitFlash = 0.14;
-        next.screenTrauma = Math.min(1, next.screenTrauma + 0.4);
-        events.push({ type: 'block', label: `Blocked! Counter -${reflect}`, value: reflect });
+      next.telegraphTimer = Math.max(2.6, next.telegraphInterval / phaseMult);
+      const isCrush = next.enemyIntent === 'crush';
+      const isSweep = next.enemyIntent === 'sweep';
+      const canParry = next.parryWindowTimer > 0 && (!isCrush || next.playerStance === 'breaker');
+
+      if (next.astralAegisTimer > 0) {
+        const postureCounter = Math.round(24 * cb.postureDamageMult);
+        next.enemyPosture = Math.min(next.enemyMaxPosture, next.enemyPosture + postureCounter);
+        next.parryWindowTimer = 0;
+        pushBattleFloat(next, 'AEGIS WARDED', 'player', 'gold');
+        events.push({ type: 'block', label: 'Astral Aegis negated the strike!' });
+        checkEnemyStagger();
+      } else if (canParry) {
+        const postureCounter = Math.round((isCrush ? 48 : isSweep ? 38 : 36) * cb.postureDamageMult);
+        const chipCounter = Math.round(rates.armyAttack * 1.1);
+        next.enemyHp = Math.max(0, next.enemyHp - chipCounter);
+        next.enemyPosture = Math.min(next.enemyMaxPosture, next.enemyPosture + postureCounter);
+        next.playerStamina = Math.min(next.playerMaxStamina, next.playerStamina + 18);
+        next.playerResolve = Math.min(100, next.playerResolve + 10);
+        next.parriesLanded += 1;
+        next.parryWindowTimer = 0;
+        next.parryRecoveryTimer = 0;
+        next.enemyHitFlash = 0.25;
+        next.hitStopTimer = 0.075;
+        next.screenTrauma = Math.min(1, next.screenTrauma + 0.75);
+        pushBattleFloat(next, isCrush ? 'CRUSH DEFLECT!' : 'PARRY!', 'player', 'gold');
+        pushBattleSpark(next, 0.46, 0.56, '#F5C451', 16);
+        nextState = {
+          ...nextState,
+          crucible: { ...nextState.crucible, totalParries: nextState.crucible.totalParries + 1 },
+        };
+        events.push({ type: 'parry', label: `Parried ${next.telegraphLabel}!`, value: postureCounter, tone: 'good' });
+        checkEnemyStagger();
+      } else if (isSweep && next.playerStance === 'flank' && next.playerStaggerTimer <= 0) {
+        const graze = Math.round(next.telegraphDamage * 0.24);
+        next.playerHp = Math.max(0, next.playerHp - graze);
+        next.enemyPosture = Math.min(next.enemyMaxPosture, next.enemyPosture + 14);
+        next.playerResolve = Math.min(100, next.playerResolve + 4);
+        pushBattleFloat(next, `EVADED -${graze}`, 'player', 'emerald');
+        events.push({ type: 'block', label: `Flank sidestepped ${next.telegraphLabel}` });
+        checkEnemyStagger();
+      } else if (next.shieldWallTimer > 0 || next.guardActiveTimer > 0) {
+        const blockFactor = next.shieldWallTimer > 0 ? 0.22 : isCrush ? 0.85 : 0.48 * stanceMeta.guardMult;
+        const mitigated = Math.round(next.telegraphDamage * blockFactor);
+        next.playerHp = Math.max(0, next.playerHp - mitigated);
+        if (next.shieldWallTimer > 0) {
+          const reflect = Math.round(next.telegraphDamage * 0.35);
+          next.enemyHp = Math.max(0, next.enemyHp - reflect);
+          next.enemyPosture = Math.min(next.enemyMaxPosture, next.enemyPosture + Math.round(28 * cb.postureDamageMult));
+          pushBattleFloat(next, `BLOCKED -${mitigated}`, 'player', 'neutral');
+          events.push({ type: 'block', label: `Shield Wall held! Counter -${reflect}`, value: reflect });
+          checkEnemyStagger();
+        } else {
+          next.playerPosture = Math.min(next.playerMaxPosture, next.playerPosture + next.telegraphPostureHit * (isCrush ? 1.25 : 0.72));
+          next.playerStamina = Math.max(0, next.playerStamina - 14);
+          pushBattleFloat(next, isCrush ? `CRUSHED -${mitigated}` : `GUARD -${mitigated}`, 'player', isCrush ? 'crimson' : 'neutral');
+          if (next.playerPosture >= next.playerMaxPosture || next.playerStamina <= 0.1) {
+            next.playerStaggerTimer = 1.65;
+            next.playerResolve = Math.max(0, next.playerResolve - 14);
+            next.screenTrauma = 0.85;
+            pushBattleFloat(next, 'GUARD BROKEN!', 'player', 'crimson');
+            events.push({ type: 'guardBreak', label: 'Your line staggered — guard broken!', tone: 'danger' });
+          } else {
+            events.push({ type: 'block', label: `Guarded ${next.telegraphLabel} (-${mitigated})`, value: mitigated });
+          }
+        }
       } else {
-        next.playerHitFlash = 0.2;
-        next.screenTrauma = Math.min(1, next.screenTrauma + 0.8);
-        if (next.isBoss && next.bossPhase >= 2) next.ashBurnTimer = 4;
-        events.push({ type: 'hitPlayer', label: `${next.telegraphLabel} -${mitigated}`, value: mitigated });
+        const hitDmg = Math.round(next.telegraphDamage * (next.playerStaggerTimer > 0 ? 1.35 : 1));
+        next.playerHp = Math.max(0, next.playerHp - hitDmg);
+        next.playerPosture = Math.min(next.playerMaxPosture, next.playerPosture + next.telegraphPostureHit);
+        next.playerResolve = Math.max(0, next.playerResolve - next.telegraphResolveHit);
+        next.playerHitFlash = 0.28;
+        next.screenTrauma = Math.min(1, next.screenTrauma + 0.85);
+        pushBattleFloat(next, `-${hitDmg}`, 'player', 'crimson');
+        if (next.isBoss && next.bossPhase >= 2) next.ashBurnTimer = 4.5;
+        if (next.enemyIntent === 'blight') {
+          next.blightDotTimer = 5.5;
+          pushBattleFloat(next, 'BLIGHTED!', 'player', 'blight');
+          if (next.telegraphBlightAdd > 0) {
+            nextState = {
+              ...nextState,
+              crucible: {
+                ...nextState.crucible,
+                blight: Math.min(100, nextState.crucible.blight + next.telegraphBlightAdd),
+              },
+            };
+          }
+        }
+        if (next.playerPosture >= next.playerMaxPosture && next.playerStaggerTimer <= 0) {
+          next.playerStaggerTimer = 1.5;
+          pushBattleFloat(next, 'STAGGERED!', 'player', 'crimson');
+        }
+        events.push({ type: 'hitPlayer', label: `${next.telegraphLabel} -${hitDmg}`, value: hitDmg, tone: 'danger' });
       }
     }
-  } else {
+  } else if (next.staggerTimer <= 0) {
     next.telegraphTimer -= dt;
     if (next.telegraphTimer <= 0) {
       next.telegraphActive = true;
-      next.telegraphWindup = stage.telegraphWindup;
-      if (next.isBoss) {
-        next.telegraphLabel =
-          next.bossPhase === 1 ? 'Tectonic Maw Slam' : next.bossPhase === 2 ? 'Ash Storm Tempest' : 'Eclipse Annihilation';
-        next.telegraphDamage = Math.round(stage.telegraphDamage * phaseDpsMult);
+      if (next.isRaidDefense) {
+        const cycle = [
+          { type: 'cleave' as const, label: 'Breaching Charge', mult: 2.8, wind: 1.4, pHit: 32, rHit: 10 },
+          { type: 'sweep' as const, label: 'Raider Scythe', mult: 2.4, wind: 1.28, pHit: 26, rHit: 12 },
+          { type: 'crush' as const, label: 'Battering Ram', mult: 3.3, wind: 1.62, pHit: 46, rHit: 15 },
+        ];
+        const pick = cycle[next.enemyIntentIndex % cycle.length];
+        next.enemyIntentIndex += 1;
+        next.enemyIntent = pick.type;
+        next.telegraphLabel = pick.label;
+        next.telegraphDamage = Math.round(next.enemyDps * pick.mult);
+        const w = Math.max(0.75, pick.wind * cb.enemyWindupMult);
+        next.telegraphWindup = w;
+        next.telegraphMaxWindup = w;
+        next.telegraphPostureHit = pick.pHit;
+        next.telegraphResolveHit = pick.rHit;
+        next.telegraphBlightAdd = 0;
       } else {
-        next.telegraphLabel = stage.telegraphName;
-        next.telegraphDamage = stage.telegraphDamage;
+        const pick = prof.intents[next.enemyIntentIndex % prof.intents.length];
+        next.enemyIntentIndex += 1;
+        next.enemyIntent = pick.type;
+        next.telegraphLabel = pick.label;
+        next.telegraphDamage = Math.round(stage.telegraphDamage * pick.damageMult * phaseMult * ngScale * cb.enemyDamageMult);
+        const w = Math.max(0.68, (pick.windupSec / Math.sqrt(phaseMult)) * cb.enemyWindupMult);
+        next.telegraphWindup = w;
+        next.telegraphMaxWindup = w;
+        next.telegraphPostureHit = pick.postureHit;
+        next.telegraphResolveHit = pick.resolveHit;
+        next.telegraphBlightAdd = pick.blightAdd ?? 0;
       }
-      events.push({ type: 'telegraph', label: `Telegraph: ${next.telegraphLabel}` });
+      events.push({ type: 'telegraph', label: `${next.telegraphLabel}` });
     }
   }
 
-  // Resolution
+  // Update resolve state transitions
+  next.resolveState = getResolveState(next.playerResolve);
+  if (prevResolveState !== 'routing' && next.resolveState === 'routing') {
+    pushBattleFloat(next, 'HOST ROUTING!', 'center', 'crimson');
+    events.push({ type: 'rout', label: 'Army resolve broke — output severely weakened!', tone: 'danger' });
+  } else if (prevResolveState !== 'stalwart' && next.resolveState === 'stalwart') {
+    pushBattleFloat(next, 'STALWART!', 'player', 'gold');
+    events.push({ type: 'stalwart', label: 'Host stands stalwart (+25% damage)!', tone: 'good' });
+  }
+
+  // Victory resolution
   if (next.enemyHp <= 0) {
     next.outcome = 'victory';
     next.outcomeDelay = 0.35;
+    next.slowMoActive = false;
     const hpLostFrac = Math.max(0, 1 - next.playerHp / Math.max(1, next.playerMaxHp));
-    const { army, lost } = applyArmyCasualties(state.army, hpLostFrac * 0.32);
+    const { army, lost } = applyArmyCasualties(nextState.army, hpLostFrac * 0.34);
     next.casualties = lost;
-    const firstClear = !state.clearedStages.includes(stage.index);
-    const mult = firstClear ? 1 : 0.45;
+    const tormentMult = getTormentMultiplier(nextState.crucible.activeTorments);
+
+    if (next.isRaidDefense) {
+      const r = nextState.crucible.raid;
+      const goldBounty = Math.round(r.tributeGold * 0.95 * tormentMult);
+      const knowBounty = Math.round(14 * nextState.epoch * tormentMult);
+      const oathGain = Math.max(2, Math.round((1 + nextState.epoch * 0.5) * tormentMult));
+      next.lastReward = { land: 0, gold: goldBounty, shards: 1, knowledge: knowBounty };
+      next.oathstonesEarned = oathGain;
+      events.push({ type: 'victory', label: `Repelled ${r.enemyName}! (+${oathGain} Oathstones)`, tone: 'good' });
+      return {
+        state: {
+          ...nextState,
+          resources: {
+            ...nextState.resources,
+            gold: nextState.resources.gold + goldBounty,
+            knowledge: nextState.resources.knowledge + knowBounty,
+            shards: nextState.resources.shards + 1,
+          },
+          army,
+          corpses: nextState.corpses + lost,
+          morale: Math.min(100, nextState.morale + 6),
+          totalBattlesWon: nextState.totalBattlesWon + 1,
+          victory: { ...nextState.victory, totalCasualties: nextState.victory.totalCasualties + lost },
+          crucible: {
+            ...nextState.crucible,
+            raidsRepelled: nextState.crucible.raidsRepelled + 1,
+            oathstones: nextState.crucible.oathstones + oathGain,
+            lifetimeOathstones: nextState.crucible.lifetimeOathstones + oathGain,
+            raid: spawnNextRaid(nextState.epoch, r.raidCount + 1, nextState.crucible.activeTorments),
+          },
+          chronicle: appendChronicle(
+            nextState,
+            `Sallied forth and shattered ${r.enemyName} (+${goldBounty} Gold, +${oathGain} Oathstones, ${lost} fallen).`,
+            'good',
+            nowMs
+          ),
+        },
+        battle: next,
+        events,
+      };
+    }
+
+    const firstClear = !nextState.clearedStages.includes(stage.index);
+    const mult = (firstClear ? 1 : 0.45) * tormentMult;
     const reward = {
       land: firstClear ? stage.reward.land : Math.max(2, Math.round(stage.reward.land * 0.25)),
       gold: Math.round(stage.reward.gold * mult),
-      shards: firstClear ? stage.reward.shards : Math.max(1, Math.floor(stage.reward.shards * 0.35)),
+      shards: firstClear ? Math.round(stage.reward.shards * tormentMult) : Math.max(1, Math.floor(stage.reward.shards * 0.35)),
       knowledge: Math.round(stage.reward.knowledge * mult),
     };
+    const oathGain = Math.max(1, Math.round(prof.oathstoneReward * (firstClear ? 1 : 0.35) * tormentMult));
     next.lastReward = reward;
+    next.oathstonesEarned = oathGain;
+
     const nextRes = {
-      ...state.resources,
-      gold: state.resources.gold + reward.gold,
-      shards: state.resources.shards + reward.shards,
-      knowledge: state.resources.knowledge + reward.knowledge,
+      ...nextState.resources,
+      gold: nextState.resources.gold + reward.gold,
+      shards: nextState.resources.shards + reward.shards,
+      knowledge: nextState.resources.knowledge + reward.knowledge,
     };
-    const nextCleared = firstClear ? [...state.clearedStages, stage.index] : state.clearedStages;
-    const nextEpoch = stage.epochUnlock && stage.epochUnlock > state.epoch ? stage.epochUnlock : state.epoch;
-    let nextDaily = bumpDaily(state, 'battle', 1);
-    nextDaily = bumpDaily({ ...state, daily: nextDaily }, 'goldEarned', reward.gold);
-    let nextVictory = { ...state.victory, totalCasualties: state.victory.totalCasualties + lost };
-    let nextDoom = stage.isBoss ? 0 : Math.max(0, state.doom - 3);
+
+    let nextBloodstain = nextState.crucible.bloodstain;
+    if (nextBloodstain && nextBloodstain.stageIndex === stage.index) {
+      nextRes.gold += nextBloodstain.gold;
+      nextRes.knowledge += nextBloodstain.knowledge;
+      nextRes.shards += nextBloodstain.shards;
+      nextBloodstain = null;
+      next.bloodstainRecovered = true;
+      next.bloodstainAvailable = false;
+      events.push({ type: 'bloodstainRecover', label: 'Bloodstain reclaimed!', tone: 'good' });
+    }
+
+    const nextOwnedRelics = [...nextState.crucible.ownedRelics];
+    if (firstClear && prof.firstClearRelicId && !nextOwnedRelics.includes(prof.firstClearRelicId)) {
+      nextOwnedRelics.push(prof.firstClearRelicId);
+      next.relicUnlockedName = RELIC_MAP[prof.firstClearRelicId]?.name ?? prof.firstClearRelicId;
+    }
+
+    const nextMemories = [...nextState.crucible.bossMemories];
+    if (firstClear && prof.memoryName && !nextMemories.includes(prof.memoryName)) {
+      nextMemories.push(prof.memoryName);
+    }
+
+    const nextCleared = firstClear ? [...nextState.clearedStages, stage.index] : nextState.clearedStages;
+    const nextEpoch = stage.epochUnlock && stage.epochUnlock > nextState.epoch ? stage.epochUnlock : nextState.epoch;
+    let nextDaily = bumpDaily(nextState, 'battle', 1);
+    nextDaily = bumpDaily({ ...nextState, daily: nextDaily }, 'goldEarned', reward.gold);
+    let nextVictory = { ...nextState.victory, totalCasualties: nextState.victory.totalCasualties + lost };
+    let nextDoom = stage.isBoss ? 0 : Math.max(0, nextState.doom - 3);
+    let highestTormentCleared = nextState.crucible.highestTormentCleared;
+
     if (stage.isBoss) {
-      const clearSec = Math.max(1, Math.round((nowMs - state.startedAt) / 1000));
+      const clearSec = Math.max(1, Math.round((nowMs - nextState.startedAt) / 1000));
       nextVictory = {
         bossCleared: true,
-        totalClears: state.victory.totalClears + 1,
-        fastestClearSec: state.victory.fastestClearSec === 0 ? clearSec : Math.min(state.victory.fastestClearSec, clearSec),
+        totalClears: nextState.victory.totalClears + 1,
+        fastestClearSec: nextState.victory.fastestClearSec === 0 ? clearSec : Math.min(nextState.victory.fastestClearSec, clearSec),
         lastClearDurationSec: clearSec,
         totalCasualties: nextVictory.totalCasualties,
       };
+      highestTormentCleared = Math.max(highestTormentCleared, nextState.crucible.activeTorments.length);
       nextDoom = 0;
-      events.push({ type: 'bossVictory', label: 'Jörmun-Kael defeated!' });
+      events.push({ type: 'bossVictory', label: 'Jörmun-Kael felled!' });
     } else {
-      events.push({ type: 'victory', label: `Conquered ${stage.name}` });
+      events.push({ type: 'victory', label: `Conquered ${stage.name} (+${oathGain} Oathstones)` });
     }
 
+    const relicNote = next.relicUnlockedName ? ` · Relic: ${next.relicUnlockedName}` : '';
     const chronicle = appendChronicle(
-      state,
+      nextState,
       stage.isBoss
-        ? `Victory! Slayed Jörmun-Kael with ${lost} casualties (+${reward.gold} Gold, +${reward.shards} Shards).`
-        : `Captured ${stage.name}: +${reward.land} Land, +${reward.gold} Gold (${lost} fallen).`,
+        ? `Felled Jörmun-Kael (+${oathGain} Oathstones, ${next.parriesLanded} parries, ${lost} fallen)${relicNote}.`
+        : `Captured ${stage.name}: +${reward.land} Land, +${oathGain} Oathstones (${lost} fallen)${relicNote}.`,
       'good',
       nowMs
     );
 
     return {
       state: {
-        ...state,
+        ...nextState,
         epoch: nextEpoch,
-        land: state.land + reward.land,
-        corpses: state.corpses + lost,
+        land: nextState.land + reward.land,
+        corpses: nextState.corpses + lost,
         resources: nextRes,
         army,
         clearedStages: nextCleared,
         victory: nextVictory,
         doom: nextDoom,
-        totalBattlesWon: state.totalBattlesWon + 1,
+        totalBattlesWon: nextState.totalBattlesWon + 1,
         daily: nextDaily,
+        crucible: {
+          ...nextState.crucible,
+          bloodstain: nextBloodstain,
+          ownedRelics: nextOwnedRelics,
+          bossMemories: nextMemories,
+          oathstones: nextState.crucible.oathstones + oathGain,
+          lifetimeOathstones: nextState.crucible.lifetimeOathstones + oathGain,
+          highestTormentCleared,
+        },
         chronicle,
       },
       battle: next,
@@ -1254,27 +1727,86 @@ export function stepBattle(
     };
   }
 
+  // Defeat resolution
   if (next.playerHp <= 0) {
     next.outcome = 'defeat';
     next.outcomeDelay = 0.55;
-    const { army, lost } = applyArmyCasualties(state.army, 0.52);
+    next.slowMoActive = false;
+
+    if (next.isRaidDefense) {
+      const breached = pillageSettlement(nextState, nowMs, 0.9, `${next.enemyName} broke your sortie and sacked the gates!`);
+      next.casualties = Math.max(0, breached.corpses - nextState.corpses);
+      events.push({ type: 'defeat', label: `Sortie broken by ${next.enemyName}!`, tone: 'danger' });
+      return { state: breached, battle: next, events };
+    }
+
+    const { army, lost } = applyArmyCasualties(nextState.army, 0.56);
     next.casualties = lost;
-    events.push({ type: 'defeat', label: `Defeated at ${stage.name}` });
+    const dropFrac = cb.dropWealthFrac;
+    const lostGold = Math.floor(nextState.resources.gold * dropFrac);
+    const lostKnowledge = Math.floor(nextState.resources.knowledge * dropFrac);
+    const lostShards = Math.floor(nextState.resources.shards * dropFrac);
+    const hadPrevious = Boolean(nextState.crucible.bloodstain);
+    const hasDrop = lostGold + lostKnowledge + lostShards > 0;
+    const newStain: BloodstainState | null = hasDrop
+      ? {
+          stageIndex: stage.index,
+          stageName: stage.name,
+          gold: lostGold,
+          knowledge: lostKnowledge,
+          shards: lostShards,
+          createdAt: Math.floor(nowMs),
+        }
+      : null;
+
+    if (hasDrop) {
+      events.push({
+        type: 'bloodstainDrop',
+        label: hadPrevious
+          ? `Prior Bloodstain shattered! Dropped ${lostGold}g / ${lostKnowledge}k / ${lostShards}s.`
+          : `Bloodstain left at ${stage.name} (${lostGold}g / ${lostKnowledge}k / ${lostShards}s).`,
+        tone: 'danger',
+      });
+    }
+    events.push({ type: 'defeat', label: `Host shattered at ${stage.name}`, tone: 'danger' });
+
+    const stainNote = hasDrop
+      ? hadPrevious
+        ? ` Prior Bloodstain lost forever. Dropped ${lostGold}g, ${lostKnowledge}k, ${lostShards}s.`
+        : ` Left Bloodstain (${lostGold}g, ${lostKnowledge}k, ${lostShards}s).`
+      : '';
+
     return {
       state: {
-        ...state,
+        ...nextState,
+        resources: {
+          ...nextState.resources,
+          gold: Math.max(0, nextState.resources.gold - lostGold),
+          knowledge: Math.max(0, nextState.resources.knowledge - lostKnowledge),
+          shards: Math.max(0, nextState.resources.shards - lostShards),
+        },
         army,
-        corpses: state.corpses + lost,
-        morale: Math.max(15, state.morale - 6),
-        victory: { ...state.victory, totalCasualties: state.victory.totalCasualties + lost },
-        chronicle: appendChronicle(state, `Repelled at ${stage.name} (${lost} fallen). Regroup and fortify.`, 'danger', nowMs),
+        corpses: nextState.corpses + lost,
+        morale: Math.max(10, nextState.morale - 10),
+        victory: { ...nextState.victory, totalCasualties: nextState.victory.totalCasualties + lost },
+        crucible: {
+          ...nextState.crucible,
+          bloodstain: newStain,
+          blight: Math.min(100, nextState.crucible.blight + 4),
+        },
+        chronicle: appendChronicle(
+          nextState,
+          `Host shattered at ${stage.name} (${lost} fallen).${stainNote}`,
+          'danger',
+          nowMs
+        ),
       },
       battle: next,
       events,
     };
   }
 
-  return { state, battle: next, events };
+  return { state: nextState, battle: next, events };
 }
 
 export function retreatBattle(state: EmpireState, battle: ActiveBattle, nowMs: number = Date.now()): EmpireState {
@@ -1438,7 +1970,8 @@ export function stepSimulation(
   prevState: EmpireState,
   rawDt: number,
   nowMs: number,
-  accumulators: { starve: number; immigrate: number; plague: number; goldFrac: number }
+  accumulators: { starve: number; immigrate: number; plague: number; goldFrac: number },
+  inBattle = false
 ): { state: EmpireState; events: SimEvent[] } {
   const dt = Math.min(1, Math.max(0, rawDt));
   const events: SimEvent[] = [];
@@ -1528,12 +2061,12 @@ export function stepSimulation(
     events.push({ type: 'caravan', label: `${caravan.traderName} has arrived.` });
   }
 
-  // Doom clock
+  // Doom clock — reaching 100% triggers a forced Cycle Fall (unless in endless mode)
   const prevDoom = state.doom;
   const doom = Math.min(100, prevDoom + (rates.doomPerMin / 60) * dt);
-  if (prevDoom < 100 && doom >= 100 && !state.victory.bossCleared) {
-    chronicle = appendChronicle({ ...state, chronicle }, 'The Doom Clock struck 100%! Jörmun-Kael awaits in Campaign.', 'danger', nowMs);
-    events.push({ type: 'doomAwaken', label: 'Jörmun-Kael has awakened!', tone: 'danger' });
+  if (prevDoom < 100 && doom >= 100 && !state.endlessMode) {
+    chronicle = appendChronicle({ ...state, chronicle }, 'The Eclipse reached 100%. The cycle falls into ash.', 'danger', nowMs);
+    events.push({ type: 'cycleFall', label: 'The Eclipse consumes the realm.', tone: 'danger' });
   }
 
   state = {
@@ -1550,6 +2083,13 @@ export function stepSimulation(
     daily,
     chronicle,
   };
+
+  // Crucible survival simulation (seasons, blizzards, blight/corruption/zealotry, dilemmas, raids)
+  const crucibleStep = stepCrucibleTick(state, rates, dt, nowMs, inBattle);
+  state = crucibleStep.state;
+  if (crucibleStep.events.length > 0) {
+    events.push(...crucibleStep.events);
+  }
 
   // Passive achievement scan
   const newlyUnlocked: string[] = [];
@@ -1619,7 +2159,23 @@ export function applyOfflineProgress(state: EmpireState, nowMs: number): { state
     }
   }
 
-  const doomAdded = Number(Math.min(100 - state.doom, (rates.doomPerMin / 60) * cappedSec * 0.5).toFixed(1));
+  // Fair offline guard: halt Doom ignition at 99.0% and queue raid warning instead of killing offline players
+  const maxOfflineDoom = state.doom >= 99 ? state.doom : 99.0;
+  const doomAdded = Number(Math.max(0, Math.min(maxOfflineDoom - state.doom, (rates.doomPerMin / 60) * cappedSec * 0.45)).toFixed(1));
+  let nextRaid = { ...state.crucible.raid };
+  let raidQueued = false;
+  if (state.population >= 4 || state.clearedStages.length > 0) {
+    const reducedEta = nextRaid.etaSec - cappedSec * 0.4;
+    if (reducedEta <= 60) {
+      nextRaid = { ...nextRaid, phase: 'gates', etaSec: 90 };
+      raidQueued = true;
+    } else {
+      nextRaid.etaSec = reducedEta;
+      if (reducedEta <= 90) nextRaid.phase = 'approaching';
+      else if (reducedEta <= 200) nextRaid.phase = 'scouting';
+    }
+  }
+
   const nextState: EmpireState = refreshDailyIfNeeded(
     {
       ...state,
@@ -1630,12 +2186,18 @@ export function applyOfflineProgress(state: EmpireState, nowMs: number): { state
       jobs,
       corpses: state.corpses + popLost,
       doom: Math.min(100, state.doom + doomAdded),
+      crucible: {
+        ...state.crucible,
+        raid: nextRaid,
+      },
       chronicle: appendChronicle(
         state,
-        starvationOccurred
+        raidQueued
+          ? `Returned after away period — scouts report ${nextRaid.enemyName} massing at the gates!`
+          : starvationOccurred
           ? `Returned after away period. Granaries emptied (${popLost} lost).`
           : `Returned to empire and collected offline production.`,
-        starvationOccurred ? 'warn' : 'good',
+        raidQueued || starvationOccurred ? 'warn' : 'good',
         nowMs
       ),
     },
@@ -1653,12 +2215,15 @@ export function applyOfflineProgress(state: EmpireState, nowMs: number): { state
       starvationOccurred,
       popLost,
       doomAdded,
+      raidQueued,
     },
   };
 }
 
 export function ascendEmpire(state: EmpireState, nowMs: number = Date.now()): EmpireState {
   const bonusShards = state.victory.bossCleared ? 10 : Math.max(2, state.epoch * 2);
+  const earnedOathstones = calculateOathstoneReward(state);
+  const c = state.crucible;
   return createInitialState(nowMs, state.empireName, {
     ascensions: state.ascensions + 1,
     shards: state.resources.shards + bonusShards,
@@ -1668,7 +2233,43 @@ export function ascendEmpire(state: EmpireState, nowMs: number = Date.now()): Em
     totalClears: state.victory.totalClears,
     fastestClearSec: state.victory.fastestClearSec,
     dailyScore: state.daily.dailyScore,
+    crucible: {
+      ownedRelics: c.ownedRelics,
+      equippedRelics: c.equippedRelics,
+      recallBells: c.recallBells,
+      bossMemories: c.bossMemories,
+      oathstones: c.oathstones + earnedOathstones,
+      lifetimeOathstones: c.lifetimeOathstones + earnedOathstones,
+      pyreUpgrades: c.pyreUpgrades,
+      nextCycleTorments: c.nextCycleTorments,
+      cycleFalls: c.cycleFalls,
+      highestTormentCleared: c.highestTormentCleared,
+      totalParries: c.totalParries,
+      totalRipostes: c.totalRipostes,
+      raidsRepelled: c.raidsRepelled,
+    },
+    startChronicle: `Ascended to Cycle ${state.ascensions + 2}. Kindled +${earnedOathstones} Oathstones (${c.nextCycleTorments.length} Torment Seals).`,
   });
+}
+
+export function executeCycleFall(state: EmpireState, nowMs: number = Date.now(), reason = 'The Eclipse consumed the valley.'): {
+  state: EmpireState;
+  earnedOathstones: number;
+} {
+  const res = triggerCycleFall(state, nowMs, reason);
+  const next = createInitialState(nowMs, state.empireName, {
+    ascensions: state.ascensions,
+    shards: Math.max(2, Math.floor(state.resources.shards * 0.5)),
+    shop: { ...state.shop },
+    achievements: [...state.achievements],
+    claimedAchievements: [...state.claimedAchievements],
+    totalClears: state.victory.totalClears,
+    fastestClearSec: state.victory.fastestClearSec,
+    dailyScore: state.daily.dailyScore,
+    crucible: res.carry,
+    startChronicle: res.chronicleText,
+  });
+  return { state: next, earnedOathstones: res.earnedOathstones };
 }
 
 export function validateImportedState(raw: unknown, nowMs: number = Date.now()): EmpireState | null {
@@ -1795,5 +2396,6 @@ export function validateImportedState(raw: unknown, nowMs: number = Date.now()):
         tone: c.tone === 'good' || c.tone === 'warn' || c.tone === 'danger' ? c.tone : 'neutral',
       }));
   }
+  base.crucible = sanitizeCrucibleState(obj.crucible, nowMs);
   return base;
 }

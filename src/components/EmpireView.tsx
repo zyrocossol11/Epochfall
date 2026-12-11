@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import { Flame, Gem, Lock, Shield, Sparkles, X } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ACHIEVEMENTS,
   BUILDINGS,
@@ -8,12 +9,21 @@ import {
   TECH_MAP,
 } from '../game/catalog';
 import {
+  getPyreUpgradeCost,
+  PYRE_UPGRADES,
+  RELICS,
+  SEASONS,
+  TORMENT_SEALS,
+  WORKER_PRESETS,
+} from '../game/crucibleData';
+import {
   canAfford,
   getBuildingStepAmount,
   getJobSlotCap,
   getModifiers,
   getScaledBuildingCost,
   getShopItemCost,
+  getTormentMultiplier,
   type ShopItemId,
 } from '../game/engine';
 import { formatCountdownToUtcMidnight, formatDuration, formatNumber } from '../game/format';
@@ -24,10 +34,14 @@ import type {
   EmpireSubTab,
   JobId,
   PartialCost,
+  PyreUpgradeId,
   RateSummary,
   ResourceKey,
   StepMode,
+  TormentSealId,
+  WorkerPresetId,
 } from '../game/types';
+import { CollapsibleSection } from './CollapsibleSection';
 import { SettlementCanvas, type SettlementCanvasHandle } from './SettlementCanvas';
 
 interface EmpireViewProps {
@@ -35,12 +49,22 @@ interface EmpireViewProps {
   rates: RateSummary;
   stepMode: StepMode;
   nowMs: number;
+  subTab: EmpireSubTab;
+  activeWorkerPreset: WorkerPresetId;
+  collapsedSections: Record<string, boolean>;
   canvasRef: React.RefObject<SettlementCanvasHandle | null>;
+  onChangeSubTab: (tab: EmpireSubTab) => void;
+  onToggleSection: (id: string) => void;
   onChangeStep: (mode: StepMode) => void;
   onGather: (kind: BasicResourceKey) => void;
   onBuyBuilding: (id: BuildingId) => void;
   onRecruitCitizen: () => void;
   onAssignJob: (id: JobId, delta: number) => void;
+  onApplyWorkerPreset: (preset: WorkerPresetId) => void;
+  onBuyPyreUpgrade: (id: PyreUpgradeId) => void;
+  onToggleRelicEquip: (relicId: string) => void;
+  onToggleNextTorment: (id: TormentSealId) => void;
+  onDismissMigratedNotice: () => void;
   onBuyShop: (id: ShopItemId) => void;
   onClaimAchievement: (id: string) => void;
   onClaimDaily: (id: string) => void;
@@ -62,31 +86,92 @@ const SHOP_ITEMS: Array<{ id: ShopItemId; title: string; desc: string }> = [
   { id: 'doomReprieve', title: 'Eclipse Ward Rite', desc: 'Push back the awakening Doom Clock by 6% immediately.' },
 ];
 
+const HOLD_DELAYS_MS = [320, 260, 210, 165, 140];
+
 export const EmpireView: React.FC<EmpireViewProps> = ({
   state,
   rates,
   stepMode,
   nowMs,
+  subTab,
+  activeWorkerPreset,
+  collapsedSections,
   canvasRef,
+  onChangeSubTab,
+  onToggleSection,
   onChangeStep,
   onGather,
   onBuyBuilding,
   onRecruitCitizen,
   onAssignJob,
+  onApplyWorkerPreset,
+  onBuyPyreUpgrade,
+  onToggleRelicEquip,
+  onToggleNextTorment,
+  onDismissMigratedNotice,
   onBuyShop,
   onClaimAchievement,
   onClaimDaily,
 }) => {
-  const [subTab, setSubTab] = useState<EmpireSubTab>('manage');
   const [bFilter, setBFilter] = useState<'all' | 'housing' | 'storage' | 'industry' | 'civic' | 'military'>('all');
+  const [holdingKey, setHoldingKey] = useState<BasicResourceKey | null>(null);
+  const holdTimerRef = useRef<number | null>(null);
+  const holdKeyRef = useRef<BasicResourceKey | null>(null);
+  const pointerTriggeredRef = useRef(false);
+  const gatherFnRef = useRef(onGather);
+  const fullMapRef = useRef<Record<BasicResourceKey, boolean>>({ food: false, wood: false, stone: false });
+
+  gatherFnRef.current = onGather;
+  fullMapRef.current = {
+    food: state.resources.food >= rates.caps.food,
+    wood: state.resources.wood >= rates.caps.wood,
+    stone: state.resources.stone >= rates.caps.stone,
+  };
+
+  const stopHoldGather = useCallback(() => {
+    if (holdTimerRef.current !== null) {
+      window.clearTimeout(holdTimerRef.current);
+      holdTimerRef.current = null;
+    }
+    holdKeyRef.current = null;
+    setHoldingKey(null);
+  }, []);
+
+  const startHoldGather = useCallback(
+    (kind: BasicResourceKey) => {
+      stopHoldGather();
+      pointerTriggeredRef.current = true;
+      gatherFnRef.current(kind);
+      if (fullMapRef.current[kind]) return;
+      holdKeyRef.current = kind;
+      setHoldingKey(kind);
+      let step = 0;
+      const tick = () => {
+        if (holdKeyRef.current !== kind) return;
+        if (fullMapRef.current[kind]) {
+          stopHoldGather();
+          return;
+        }
+        gatherFnRef.current(kind);
+        step = Math.min(HOLD_DELAYS_MS.length - 1, step + 1);
+        holdTimerRef.current = window.setTimeout(tick, HOLD_DELAYS_MS[step]);
+      };
+      holdTimerRef.current = window.setTimeout(tick, HOLD_DELAYS_MS[0]);
+    },
+    [stopHoldGather]
+  );
+
+  useEffect(() => stopHoldGather, [stopHoldGather]);
+
   const mods = getModifiers(state, nowMs);
+  const c = state.crucible;
+  const seasonDef = SEASONS[c.season];
 
   const unclaimedMedals = state.achievements.filter((id) => !state.claimedAchievements.includes(id)).length;
-  const unclaimedDaily = state.daily.challenges.filter((c) => !c.claimed && c.progress >= c.target).length;
+  const unclaimedDaily = state.daily.challenges.filter((ch) => !ch.claimed && ch.progress >= ch.target).length;
   const visibleBuildings = BUILDINGS.filter((b) => (bFilter === 'all' ? true : b.category === bFilter));
 
-  const canRecruit =
-    state.population < rates.housingCap && state.resources.food >= CITIZEN_FOOD_COST;
+  const canRecruit = state.population < rates.housingCap && state.resources.food >= CITIZEN_FOOD_COST;
   const recruitReason =
     state.population >= rates.housingCap
       ? 'Needs Housing'
@@ -95,35 +180,82 @@ export const EmpireView: React.FC<EmpireViewProps> = ({
       : '';
 
   const festivalLeft = Math.max(0, Math.floor((state.activeEdicts.harvestFestivalUntil - nowMs) / 1000));
+  const nextTormentMult = getTormentMultiplier(c.nextCycleTorments);
+
+  const totalBuildingsOwned = Object.values(state.buildings).reduce((sum, n) => sum + (n ?? 0), 0);
 
   return (
-    <div className="space-y-5">
-      <SettlementCanvas ref={canvasRef} state={state} rates={rates} />
+    <div className="space-y-4">
+      {c.migratedNotice ? (
+        <div className="rounded-xl border border-amber-600/50 bg-amber-600/10 px-4 py-3 flex items-start justify-between gap-3 text-xs text-amber-900 dark:text-amber-200">
+          <div className="space-y-0.5">
+            <p className="font-semibold">Chronicle Rekindled: Ash &amp; Oath</p>
+            <p className="opacity-90">
+              Your legacy save has been carried into the Crucible era with harsh seasons, settlement raids, Blight, and Souls-borne combat. You received starter Oathstones and Recall Bells at the Ashen Pyre.
+            </p>
+          </div>
+          <button
+            type="button"
+            aria-label="Dismiss update notice"
+            onClick={onDismissMigratedNotice}
+            className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg hover:bg-amber-600/20 shrink-0 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      ) : null}
 
-      {/* Primary Gather Strip */}
-      <div className="grid grid-cols-3 gap-3">
+      <CollapsibleSection
+        id="empire-canvas"
+        title={state.empireName}
+        summary={`Y${c.year} ${seasonDef.name} · Epoch ${state.epoch} · Pop ${state.population}/${rates.housingCap}`}
+        collapsed={Boolean(collapsedSections['empire-canvas'])}
+        onToggle={onToggleSection}
+        bodyClassName="!p-0 overflow-hidden rounded-b-xl [&>div]:rounded-none [&>div]:border-0"
+      >
+        <SettlementCanvas ref={canvasRef} state={state} rates={rates} />
+      </CollapsibleSection>
+
+      {/* Primary Hold-to-Gather Strip */}
+      <div className="grid grid-cols-3 gap-2.5 sm:gap-3" data-no-swipe="true">
         {(
           [
-            { key: 'food', label: 'Gather Food', sub: 'Yields Skins' },
-            { key: 'wood', label: 'Gather Wood', sub: 'Yields Herbs' },
-            { key: 'stone', label: 'Gather Stone', sub: 'Yields Ore' },
+            { key: 'food', label: 'Gather Food', sub: 'Hold · +Skins' },
+            { key: 'wood', label: 'Gather Wood', sub: 'Hold · +Herbs' },
+            { key: 'stone', label: 'Gather Stone', sub: 'Hold · +Ore' },
           ] as Array<{ key: BasicResourceKey; label: string; sub: string }>
         ).map((item) => {
           const full = state.resources[item.key] >= rates.caps[item.key];
+          const isHolding = holdingKey === item.key;
           return (
             <button
               key={item.key}
               type="button"
-              onClick={() => onGather(item.key)}
-              className={`min-h-[54px] px-3 sm:px-4 py-2.5 rounded-xl border text-left pressable cursor-pointer flex flex-col justify-center ${
+              onPointerDown={(e) => {
+                if (e.button !== 0 && e.pointerType === 'mouse') return;
+                startHoldGather(item.key);
+              }}
+              onPointerUp={stopHoldGather}
+              onPointerCancel={stopHoldGather}
+              onPointerLeave={stopHoldGather}
+              onClick={() => {
+                if (pointerTriggeredRef.current) {
+                  pointerTriggeredRef.current = false;
+                  return;
+                }
+                onGather(item.key);
+              }}
+              className={`min-h-[56px] px-3 sm:px-4 py-2.5 rounded-xl border text-left select-none touch-manipulation pressable cursor-pointer flex flex-col justify-center transition-colors ${
                 full
                   ? 'surface-muted border-[var(--border)] text-[var(--muted)]'
+                  : isHolding
+                  ? 'bg-[var(--accent)]/15 border-[var(--accent)] text-[var(--fg)]'
                   : 'surface-panel hover:border-[var(--accent)] text-[var(--fg)]'
               }`}
             >
               <span className="text-xs sm:text-sm font-semibold whitespace-nowrap truncate">{item.label}</span>
               <span className="text-[11px] text-[var(--muted)] whitespace-nowrap truncate">
-                {full ? 'Storage full' : item.sub}
+                {full ? 'Storage full' : isHolding ? 'Gathering…' : item.sub}
               </span>
             </button>
           );
@@ -131,15 +263,18 @@ export const EmpireView: React.FC<EmpireViewProps> = ({
       </div>
 
       {/* Workspace Sub-tab & Step Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div
           role="tablist"
           aria-label="Empire sections"
+          data-no-swipe="true"
           className="inline-flex items-center gap-1 p-1 rounded-lg bg-[var(--surface-subtle)] overflow-x-auto max-w-full"
         >
           {(
             [
               { id: 'manage', label: 'Manage' },
+              { id: 'pyre', label: c.oathstones > 0 ? `Pyre (${c.oathstones})` : 'Pyre' },
+              { id: 'relics', label: `Relics (${c.equippedRelics.length}/3)` },
               { id: 'shop', label: 'Shop' },
               { id: 'daily', label: unclaimedDaily > 0 ? `Daily (${unclaimedDaily})` : 'Daily' },
               { id: 'medals', label: unclaimedMedals > 0 ? `Medals (${unclaimedMedals})` : 'Medals' },
@@ -150,8 +285,8 @@ export const EmpireView: React.FC<EmpireViewProps> = ({
               type="button"
               role="tab"
               aria-selected={subTab === t.id}
-              onClick={() => setSubTab(t.id)}
-              className={`min-h-[36px] px-3.5 py-1.5 text-xs font-semibold rounded-md whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+              onClick={() => onChangeSubTab(t.id)}
+              className={`min-h-[38px] px-3 py-1.5 text-xs font-semibold rounded-md whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                 subTab === t.id
                   ? 'bg-[var(--surface)] text-[var(--fg)] border border-[var(--border)]'
                   : 'text-[var(--muted)] hover:text-[var(--fg)]'
@@ -169,7 +304,7 @@ export const EmpireView: React.FC<EmpireViewProps> = ({
                 key={String(m)}
                 type="button"
                 onClick={() => onChangeStep(m)}
-                className={`min-h-[36px] min-w-[44px] px-2.5 text-xs font-ledger font-semibold rounded-md whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                className={`min-h-[38px] min-w-[44px] px-2.5 text-xs font-ledger font-semibold rounded-md whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                   stepMode === m
                     ? 'bg-[var(--surface)] text-[var(--fg)] border border-[var(--border)]'
                     : 'text-[var(--muted)] hover:text-[var(--fg)]'
@@ -183,30 +318,34 @@ export const EmpireView: React.FC<EmpireViewProps> = ({
       </div>
 
       {subTab === 'manage' ? (
-        <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 items-start">
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-5 items-start">
           {/* Buildings Column */}
-          <section className="surface-panel rounded-xl overflow-hidden">
-            <div className="px-4 py-3.5 border-b border-[var(--border)] space-y-2.5">
-              <div className="flex items-baseline justify-between gap-2">
-                <h2 className="text-sm font-semibold text-[var(--fg)]">Buildings</h2>
-                <span className="font-ledger text-xs text-[var(--muted)]">{rates.freeLand} Land free</span>
-              </div>
-              <div className="flex items-center gap-3 overflow-x-auto text-xs pb-0.5">
-                {(['all', 'housing', 'storage', 'industry', 'civic', 'military'] as const).map((cat) => (
-                  <button
-                    key={cat}
-                    type="button"
-                    onClick={() => setBFilter(cat)}
-                    className={`capitalize pb-1 whitespace-nowrap shrink-0 cursor-pointer border-b-2 transition-colors ${
-                      bFilter === cat
-                        ? 'border-[var(--accent)] text-[var(--fg)] font-semibold'
-                        : 'border-transparent text-[var(--muted)] hover:text-[var(--fg)]'
-                    }`}
-                  >
-                    {cat}
-                  </button>
-                ))}
-              </div>
+          <CollapsibleSection
+            id="empire-buildings"
+            title="Buildings"
+            summary={`${totalBuildingsOwned} built · ${rates.freeLand} Land free`}
+            collapsed={Boolean(collapsedSections['empire-buildings'])}
+            onToggle={onToggleSection}
+            bodyClassName="!p-0"
+          >
+            <div
+              data-no-swipe="true"
+              className="px-4 pt-2.5 pb-1 border-b border-[var(--border)] flex items-center gap-3.5 overflow-x-auto text-xs"
+            >
+              {(['all', 'housing', 'storage', 'industry', 'civic', 'military'] as const).map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => setBFilter(cat)}
+                  className={`capitalize pb-2 min-h-[36px] whitespace-nowrap shrink-0 cursor-pointer border-b-2 transition-colors ${
+                    bFilter === cat
+                      ? 'border-[var(--accent)] text-[var(--fg)] font-semibold'
+                      : 'border-transparent text-[var(--muted)] hover:text-[var(--fg)]'
+                  }`}
+                >
+                  {cat}
+                </button>
+              ))}
             </div>
 
             <div className="divide-y divide-[var(--border)]">
@@ -261,21 +400,26 @@ export const EmpireView: React.FC<EmpireViewProps> = ({
                 );
               })}
             </div>
-          </section>
+          </CollapsibleSection>
 
           {/* Workforce Column */}
-          <section className="surface-panel rounded-xl overflow-hidden">
-            <div className="px-4 py-3.5 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="text-sm font-semibold text-[var(--fg)]">Workforce</h2>
-                <p className="font-ledger text-xs text-[var(--muted)]">
-                  Idle {state.idle} · Total {state.population}/{rates.housingCap}
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                {!canRecruit && recruitReason ? (
-                  <span className="text-[11px] text-amber-700 dark:text-amber-400">{recruitReason}</span>
-                ) : null}
+          <CollapsibleSection
+            id="empire-workforce"
+            title="Workforce"
+            summary={`Idle ${state.idle} · ${state.population}/${rates.housingCap}`}
+            collapsed={Boolean(collapsedSections['empire-workforce'])}
+            onToggle={onToggleSection}
+            bodyClassName="!p-0"
+          >
+            <div className="px-4 py-3 border-b border-[var(--border)] space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs text-[var(--muted)]">
+                  {!canRecruit && recruitReason ? (
+                    <span className="text-amber-700 dark:text-amber-400">{recruitReason}</span>
+                  ) : (
+                    'Grow your levy for fields & hearths'
+                  )}
+                </span>
                 <button
                   type="button"
                   disabled={!canRecruit}
@@ -288,6 +432,33 @@ export const EmpireView: React.FC<EmpireViewProps> = ({
                 >
                   Recruit ({CITIZEN_FOOD_COST} Food)
                 </button>
+              </div>
+
+              {/* 5 One-Tap Worker Allocation Presets */}
+              <div className="space-y-1.5">
+                <p className="text-[11px] uppercase tracking-wider font-semibold text-[var(--muted)]">
+                  One-Tap Allocation Presets
+                </p>
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5" data-no-swipe="true">
+                  {WORKER_PRESETS.map((preset) => {
+                    const active = activeWorkerPreset === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        title={preset.desc}
+                        onClick={() => onApplyWorkerPreset(preset.id)}
+                        className={`min-h-[38px] px-2.5 rounded-lg border text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                          active
+                            ? 'border-[var(--accent)] bg-[var(--accent)]/15 text-[var(--fg)]'
+                            : 'border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--muted)] hover:text-[var(--fg)]'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
 
@@ -331,7 +502,7 @@ export const EmpireView: React.FC<EmpireViewProps> = ({
                         disabled={count <= 0}
                         aria-label={`Remove ${job.name}`}
                         onClick={() => onAssignJob(job.id, -(stepMode === 'max' ? count : stepNum))}
-                        className="min-h-[40px] min-w-[40px] rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] text-sm font-ledger font-semibold text-[var(--fg)] pressable cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                        className="min-h-[44px] min-w-[44px] rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] text-sm font-ledger font-semibold text-[var(--fg)] pressable cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                       >
                         −
                       </button>
@@ -340,7 +511,7 @@ export const EmpireView: React.FC<EmpireViewProps> = ({
                         disabled={!canAdd}
                         aria-label={`Assign ${job.name}`}
                         onClick={() => onAssignJob(job.id, stepNum)}
-                        className="min-h-[40px] min-w-[40px] rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] hover:border-[var(--accent)] text-sm font-ledger font-semibold text-[var(--fg)] pressable cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                        className="min-h-[44px] min-w-[44px] rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] hover:border-[var(--accent)] text-sm font-ledger font-semibold text-[var(--fg)] pressable cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                       >
                         +
                       </button>
@@ -349,8 +520,212 @@ export const EmpireView: React.FC<EmpireViewProps> = ({
                 );
               })}
             </div>
-          </section>
+          </CollapsibleSection>
         </div>
+      ) : null}
+
+      {subTab === 'pyre' ? (
+        <div className="space-y-5">
+          <section className="surface-panel rounded-xl overflow-hidden">
+            <div className="px-4 py-3.5 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Flame className="w-4 h-4 text-[var(--accent)]" aria-hidden="true" />
+                <div>
+                  <h2 className="text-sm font-semibold text-[var(--fg)]">The Ashen Pyre</h2>
+                  <p className="text-xs text-[var(--muted)]">
+                    Permanent vows that survive Cycle Falls and Ascensions.
+                  </p>
+                </div>
+              </div>
+              <div className="text-right font-ledger text-xs">
+                <p className="font-semibold text-[var(--accent)]">{formatNumber(c.oathstones)} Oathstones</p>
+                <p className="text-[11px] text-[var(--muted)]">
+                  Projected on Cycle end: +{rates.oathstoneProjection} · Recall Bells: {c.recallBells}
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:gap-px bg-[var(--border)]">
+              {PYRE_UPGRADES.map((up) => {
+                const level = c.pyreUpgrades[up.id] ?? 0;
+                const maxed = level >= up.maxLevel;
+                const cost = getPyreUpgradeCost(up.id, level);
+                const afford = !maxed && c.oathstones >= cost;
+                return (
+                  <div key={up.id} className="bg-[var(--surface)] px-4 py-3.5 flex items-center justify-between gap-3">
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex items-baseline gap-2">
+                        <h3 className="text-sm font-semibold text-[var(--fg)] truncate">{up.name}</h3>
+                        <span className="font-ledger text-xs text-[var(--muted)] shrink-0">
+                          {level}/{up.maxLevel}
+                        </span>
+                      </div>
+                      <p className="text-xs text-[var(--muted)] leading-snug">{up.description}</p>
+                      <p className="font-ledger text-[11px] text-amber-700 dark:text-amber-400">{up.perLevelLabel}</p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={!afford}
+                      onClick={() => onBuyPyreUpgrade(up.id)}
+                      className={`min-h-[44px] px-3.5 rounded-lg text-xs font-ledger font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                        afford
+                          ? 'accent-btn'
+                          : 'bg-[var(--surface-subtle)] text-[var(--muted)] cursor-not-allowed opacity-70'
+                      }`}
+                    >
+                      {maxed ? 'Maxed' : `${cost} Oath`}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+            {/* Torment Seals for NG+ / Next Cycle */}
+            <section className="lg:col-span-8 surface-panel rounded-xl overflow-hidden">
+              <div className="px-4 py-3.5 border-b border-[var(--border)] flex flex-wrap items-baseline justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Shield className="w-4 h-4 text-red-600 dark:text-red-400" aria-hidden="true" />
+                  <div>
+                    <h3 className="text-sm font-semibold text-[var(--fg)]">Torment Seals (Next Cycle)</h3>
+                    <p className="text-xs text-[var(--muted)]">
+                      Bind curses before ascending or falling to compound Oathstone rewards.
+                    </p>
+                  </div>
+                </div>
+                <span className="font-ledger text-xs font-semibold text-[var(--accent)]">
+                  Active {rates.tormentMult}× → Next {nextTormentMult}×
+                </span>
+              </div>
+              <div className="divide-y divide-[var(--border)]">
+                {TORMENT_SEALS.map((seal) => {
+                  const selected = c.nextCycleTorments.includes(seal.id);
+                  const activeNow = c.activeTorments.includes(seal.id);
+                  return (
+                    <button
+                      key={seal.id}
+                      type="button"
+                      onClick={() => onToggleNextTorment(seal.id)}
+                      aria-pressed={selected}
+                      className={`w-full px-4 py-3 text-left flex items-center justify-between gap-3 cursor-pointer transition-colors ${
+                        selected ? 'bg-red-600/10' : 'hover:bg-[var(--surface-subtle)]'
+                      }`}
+                    >
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-semibold text-[var(--fg)] truncate">{seal.name}</span>
+                          {activeNow ? (
+                            <span className="text-[10px] font-semibold uppercase tracking-wide text-red-700 dark:text-red-400">
+                              Bound Now
+                            </span>
+                          ) : null}
+                        </div>
+                        <p className="text-xs text-[var(--muted)]">{seal.effect}</p>
+                      </div>
+                      <span
+                        className={`shrink-0 font-ledger text-xs font-semibold px-2.5 py-1 rounded-md border ${
+                          selected
+                            ? 'border-red-600/60 bg-red-700 text-white'
+                            : 'border-[var(--border)] bg-[var(--surface-subtle)] text-[var(--muted)]'
+                        }`}
+                      >
+                        +{Math.round(seal.oathBonus * 100)}% Oath
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* Boss Memories & Cycle Record */}
+            <section className="lg:col-span-4 surface-panel rounded-xl p-4 space-y-3">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-[var(--accent)]" aria-hidden="true" />
+                <h3 className="text-sm font-semibold text-[var(--fg)]">Boss Memories</h3>
+              </div>
+              <p className="font-ledger text-xs text-[var(--muted)]">
+                Cycle {state.ascensions + 1} · Falls {c.cycleFalls} · Parries {c.totalParries} · Ripostes {c.totalRipostes} · Raids Repelled {c.raidsRepelled}
+              </p>
+              {c.bossMemories.length > 0 ? (
+                <ul className="space-y-2 border-t border-[var(--border)] pt-3">
+                  {c.bossMemories.map((mem) => (
+                    <li
+                      key={mem}
+                      className="rounded-lg bg-[var(--surface-subtle)] border border-[var(--border)] px-3 py-2 text-xs font-medium text-[var(--fg)]"
+                    >
+                      {mem}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-xs text-[var(--muted)] border-t border-[var(--border)] pt-3 leading-relaxed">
+                  Defeat Gatekeeper mini-bosses (Stages 3, 6, 8) and the World-Eater Jörmun-Kael to etch their Memories here permanently.
+                </p>
+              )}
+            </section>
+          </div>
+        </div>
+      ) : null}
+
+      {subTab === 'relics' ? (
+        <section className="surface-panel rounded-xl overflow-hidden">
+          <div className="px-4 py-3.5 border-b border-[var(--border)] flex flex-wrap items-baseline justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Gem className="w-4 h-4 text-[var(--accent)]" aria-hidden="true" />
+              <div>
+                <h2 className="text-sm font-semibold text-[var(--fg)]">Cursed Cinder Relics</h2>
+                <p className="text-xs text-[var(--muted)]">
+                  Every blessing carries a weight of Corruption or Doom. Earned from bastion first-clears and Council Decrees.
+                </p>
+              </div>
+            </div>
+            <span className="font-ledger text-xs font-semibold text-[var(--fg)]">
+              Sockets {c.equippedRelics.length}/3 · Owned {c.ownedRelics.length}/{RELICS.length}
+            </span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:gap-px bg-[var(--border)]">
+            {RELICS.map((relic) => {
+              const owned = c.ownedRelics.includes(relic.id);
+              const equipped = c.equippedRelics.includes(relic.id);
+              const socketsFull = c.equippedRelics.length >= 3 && !equipped;
+              return (
+                <div
+                  key={relic.id}
+                  className={`px-4 py-3.5 flex items-center justify-between gap-3 ${
+                    equipped ? 'bg-[var(--accent)]/10' : 'bg-[var(--surface)]'
+                  }`}
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-2">
+                      {!owned ? <Lock className="w-3.5 h-3.5 text-[var(--muted)] shrink-0" aria-hidden="true" /> : null}
+                      <h3 className={`text-sm font-semibold truncate ${owned ? 'text-[var(--fg)]' : 'text-[var(--muted)]'}`}>
+                        {relic.name}
+                      </h3>
+                    </div>
+                    <p className="text-[11px] text-[var(--muted)]">Origin: {relic.origin}</p>
+                    <p className="text-xs text-emerald-700 dark:text-emerald-400">{relic.blessing}</p>
+                    <p className="text-xs text-red-700 dark:text-red-400">{relic.curse}</p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={!owned || socketsFull}
+                    onClick={() => onToggleRelicEquip(relic.id)}
+                    className={`min-h-[44px] px-3.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                      equipped
+                        ? 'border border-[var(--accent)] text-[var(--accent)] bg-[var(--surface)]'
+                        : owned && !socketsFull
+                        ? 'accent-btn'
+                        : 'bg-[var(--surface-subtle)] text-[var(--muted)] cursor-not-allowed opacity-65'
+                    }`}
+                  >
+                    {equipped ? 'Unequip' : owned ? (socketsFull ? 'Full' : 'Socket') : 'Locked'}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
       ) : null}
 
       {subTab === 'shop' ? (
@@ -407,16 +782,16 @@ export const EmpireView: React.FC<EmpireViewProps> = ({
             </span>
           </div>
           <div className="divide-y divide-[var(--border)]">
-            {state.daily.challenges.map((c) => {
-              const pct = Math.min(100, (c.progress / Math.max(1, c.target)) * 100);
-              const ready = !c.claimed && c.progress >= c.target;
+            {state.daily.challenges.map((ch) => {
+              const pct = Math.min(100, (ch.progress / Math.max(1, ch.target)) * 100);
+              const ready = !ch.claimed && ch.progress >= ch.target;
               return (
-                <div key={c.id} className="px-4 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div key={ch.id} className="px-4 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="flex-1 min-w-0 space-y-1.5">
                     <div className="flex items-baseline justify-between gap-2">
-                      <span className="text-sm font-semibold text-[var(--fg)]">{c.title}</span>
+                      <span className="text-sm font-semibold text-[var(--fg)]">{ch.title}</span>
                       <span className="font-ledger text-xs text-[var(--muted)] shrink-0">
-                        {Math.floor(c.progress)}/{c.target}
+                        {Math.floor(ch.progress)}/{ch.target}
                       </span>
                     </div>
                     <div className="h-1.5 w-full bg-[var(--surface-subtle)] overflow-hidden">
@@ -426,20 +801,20 @@ export const EmpireView: React.FC<EmpireViewProps> = ({
                       />
                     </div>
                     <p className="font-ledger text-[11px] text-[var(--muted)]">
-                      Reward: {c.rewardGold} Gold · {c.rewardShards} Shards · +{c.rewardScore} Score
+                      Reward: {ch.rewardGold} Gold · {ch.rewardShards} Shards · +{ch.rewardScore} Score
                     </p>
                   </div>
                   <button
                     type="button"
                     disabled={!ready}
-                    onClick={() => onClaimDaily(c.id)}
+                    onClick={() => onClaimDaily(ch.id)}
                     className={`min-h-[44px] px-4 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
                       ready
                         ? 'accent-btn'
                         : 'bg-[var(--surface-subtle)] text-[var(--muted)] cursor-not-allowed opacity-70'
                     }`}
                   >
-                    {c.claimed ? 'Claimed' : ready ? 'Claim' : 'In Progress'}
+                    {ch.claimed ? 'Claimed' : ready ? 'Claim' : 'In Progress'}
                   </button>
                 </div>
               );

@@ -13,6 +13,11 @@ export const DEFAULT_PREFS: UserPreferences = {
   sfxVolume: 0.58,
   notificationsEnabled: false,
   stepMode: 1,
+  collapsedSections: {},
+  mobileNavHidden: false,
+  hapticsEnabled: true,
+  swipeNavEnabled: true,
+  workerPreset: 'balanced',
 };
 
 export function hasLocalSave(): boolean {
@@ -63,6 +68,25 @@ export function loadPreferences(): UserPreferences {
       sfxVolume: typeof p.sfxVolume === 'number' ? Math.min(1, Math.max(0, p.sfxVolume)) : DEFAULT_PREFS.sfxVolume,
       notificationsEnabled: typeof p.notificationsEnabled === 'boolean' ? p.notificationsEnabled : false,
       stepMode: p.stepMode === 1 || p.stepMode === 10 || p.stepMode === 'max' ? p.stepMode : 1,
+      collapsedSections:
+        p.collapsedSections && typeof p.collapsedSections === 'object' && !Array.isArray(p.collapsedSections)
+          ? Object.fromEntries(
+              Object.entries(p.collapsedSections)
+                .filter(([k, v]) => typeof k === 'string' && typeof v === 'boolean')
+                .slice(0, 64)
+            )
+          : {},
+      mobileNavHidden: typeof p.mobileNavHidden === 'boolean' ? p.mobileNavHidden : false,
+      hapticsEnabled: typeof p.hapticsEnabled === 'boolean' ? p.hapticsEnabled : true,
+      swipeNavEnabled: typeof p.swipeNavEnabled === 'boolean' ? p.swipeNavEnabled : true,
+      workerPreset:
+        p.workerPreset === 'balanced' ||
+        p.workerPreset === 'winter' ||
+        p.workerPreset === 'war' ||
+        p.workerPreset === 'purge' ||
+        p.workerPreset === 'scholar'
+          ? p.workerPreset
+          : 'balanced',
     };
   } catch {
     return DEFAULT_PREFS;

@@ -24,6 +24,7 @@ interface SettingsDrawerProps {
   onImportJson: (text: string) => void;
   onAscend: () => void;
   onResetLocal: () => void;
+  onExpandAllSections: () => void;
 }
 
 export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
@@ -47,6 +48,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
   onImportJson,
   onAscend,
   onResetLocal,
+  onExpandAllSections,
 }) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [nameDraft, setNameDraft] = useState(state.empireName);
@@ -202,7 +204,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
             <div className="flex items-center justify-between pt-1">
               <div>
                 <p className="text-xs font-medium">Browser Alerts</p>
-                <p className="text-[11px] text-[var(--muted)]">Notify on famine or World-Eater awakening.</p>
+                <p className="text-[11px] text-[var(--muted)]">Notify on famine, raids, or Cycle Fall.</p>
               </div>
               <button
                 type="button"
@@ -212,6 +214,57 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({
                 {prefs.notificationsEnabled ? 'Enabled' : 'Enable'}
               </button>
             </div>
+          </section>
+
+          {/* Mobile & Layout Controls */}
+          <section className="p-5 space-y-3">
+            <span className="text-xs font-semibold text-[var(--muted)] block">Mobile &amp; Layout Controls</span>
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-medium">Haptic Vibration</p>
+                <p className="text-[11px] text-[var(--muted)]">Tactile pulse on parries, ripostes, and raid horns.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onUpdatePrefs({ hapticsEnabled: !prefs.hapticsEnabled })}
+                className="min-h-[36px] px-3 rounded-md border border-[var(--border)] bg-[var(--surface-subtle)] text-xs font-semibold cursor-pointer shrink-0"
+              >
+                {prefs.hapticsEnabled ? 'On' : 'Off'}
+              </button>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-medium">Swipe Tab Navigation</p>
+                <p className="text-[11px] text-[var(--muted)]">Swipe horizontally between main screens outside combat.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onUpdatePrefs({ swipeNavEnabled: !prefs.swipeNavEnabled })}
+                className="min-h-[36px] px-3 rounded-md border border-[var(--border)] bg-[var(--surface-subtle)] text-xs font-semibold cursor-pointer shrink-0"
+              >
+                {prefs.swipeNavEnabled ? 'On' : 'Off'}
+              </button>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-medium">Mobile Bottom Tab Bar</p>
+                <p className="text-[11px] text-[var(--muted)]">Tuck away the bottom bar for extra scanning room.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => onUpdatePrefs({ mobileNavHidden: !prefs.mobileNavHidden })}
+                className="min-h-[36px] px-3 rounded-md border border-[var(--border)] bg-[var(--surface-subtle)] text-xs font-semibold cursor-pointer shrink-0"
+              >
+                {prefs.mobileNavHidden ? 'Hidden' : 'Visible'}
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={onExpandAllSections}
+              className="min-h-[38px] px-3.5 rounded-lg border border-[var(--border)] bg-[var(--surface-subtle)] text-xs font-semibold cursor-pointer"
+            >
+              Expand All Collapsed Sections
+            </button>
           </section>
 
           {/* Cloud Account & Sync */}

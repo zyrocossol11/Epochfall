@@ -1,7 +1,9 @@
 import React from 'react';
 import { RESOURCE_MAP } from '../game/catalog';
+import { DILEMMA_MAP } from '../game/crucibleData';
+import { canAfford } from '../game/engine';
 import { formatDuration, formatNumber } from '../game/format';
-import type { AfkReport, EmpireState, ResourceKey, SaveConflict } from '../game/types';
+import type { AfkReport, EmpireState, RateSummary, ResourceKey, SaveConflict } from '../game/types';
 
 export const WelcomeBackModal: React.FC<{ report: AfkReport; onClose: () => void }> = ({ report, onClose }) => {
   const entries = Object.entries(report.gained).filter(([, v]) => (v ?? 0) > 0);
@@ -36,8 +38,15 @@ export const WelcomeBackModal: React.FC<{ report: AfkReport; onClose: () => void
             Food ran dry while away ({report.popLost} lost). Your settlement stopped above the recovery floor.
           </p>
         ) : null}
+        {report.raidQueued ? (
+          <p className="text-xs font-medium text-red-700 dark:text-red-400">
+            Scouts held back a raiding column until your return — check Campaign to meet them at the gates.
+          </p>
+        ) : null}
         {report.doomAdded > 0 ? (
-          <p className="font-ledger text-xs text-[var(--muted)]">Doom advanced +{report.doomAdded}%.</p>
+          <p className="font-ledger text-xs text-[var(--muted)]">
+            Doom advanced +{report.doomAdded}% (offline Doom pauses at 99.0%).
+          </p>
         ) : null}
         <button
           type="button"
@@ -45,6 +54,122 @@ export const WelcomeBackModal: React.FC<{ report: AfkReport; onClose: () => void
           className="accent-btn w-full min-h-[44px] rounded-lg text-sm font-semibold cursor-pointer"
         >
           Collect &amp; Continue
+        </button>
+      </div>
+    </div>
+  );
+};
+
+export const DilemmaModal: React.FC<{
+  state: EmpireState;
+  onChoose: (choiceId: string) => void;
+  onDefer: () => void;
+}> = ({ state, onChoose, onDefer }) => {
+  const id = state.crucible.pendingDilemmaId;
+  const def = id ? DILEMMA_MAP[id] : null;
+  if (!def) return null;
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true" aria-label={def.title}>
+      <div className="surface-panel rounded-xl max-w-lg w-full p-6 space-y-4">
+        <div className="space-y-1">
+          <p className="text-[11px] uppercase tracking-wider font-semibold text-[var(--accent)]">{def.kicker}</p>
+          <h2 className="font-display text-xl font-bold text-[var(--fg)]">{def.title}</h2>
+          <p className="text-xs sm:text-sm text-[var(--muted)] leading-relaxed pt-1">{def.body}</p>
+        </div>
+
+        <div className="space-y-2.5 pt-1">
+          {def.choices.map((ch) => {
+            const check = ch.cost ? canAfford(state.resources, ch.cost) : { ok: true };
+            return (
+              <button
+                key={ch.id}
+                type="button"
+                disabled={!check.ok}
+                onClick={() => onChoose(ch.id)}
+                className={`w-full min-h-[54px] px-4 py-3 rounded-xl border text-left space-y-0.5 transition-colors cursor-pointer ${
+                  check.ok
+                    ? 'border-[var(--border)] bg-[var(--surface-subtle)] hover:border-[var(--accent)] text-[var(--fg)]'
+                    : 'border-[var(--border)] bg-[var(--surface-subtle)] opacity-50 cursor-not-allowed text-[var(--muted)]'
+                }`}
+              >
+                <p className="text-sm font-semibold">{ch.label}</p>
+                <p className="font-ledger text-[11px] text-[var(--muted)]">{ch.summary}</p>
+                {!check.ok && check.missing ? (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-400">
+                    Needs {formatNumber(check.missing.need)} {RESOURCE_MAP[check.missing.key].label}
+                  </p>
+                ) : null}
+              </button>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          onClick={onDefer}
+          className="w-full min-h-[40px] rounded-lg border border-[var(--border)] text-xs font-semibold text-[var(--muted)] hover:text-[var(--fg)] cursor-pointer"
+        >
+          Hold Dispatch (decide from alert strip)
+        </button>
+      </div>
+    </div>
+  );
+};
+
+export const CycleFallModal: React.FC<{
+  state: EmpireState;
+  rates: RateSummary;
+  onRekindle: () => void;
+}> = ({ state, rates, onRekindle }) => {
+  const c = state.crucible;
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4" role="dialog" aria-modal="true" aria-label="Cycle Fallen">
+      <div className="surface-panel rounded-xl max-w-lg w-full p-6 space-y-5 border-red-700/60">
+        <div className="space-y-1.5">
+          <p className="text-xs font-semibold uppercase tracking-wider text-red-700 dark:text-red-400">
+            The Eclipse Descends
+          </p>
+          <h2 className="font-display text-2xl sm:text-3xl font-bold text-[var(--fg)]">
+            Cycle Fallen
+          </h2>
+          <p className="text-sm text-[var(--muted)] leading-relaxed">
+            The valley of {state.empireName} is buried beneath ash and cold fire. Your permanent Ashen Pyre vows, unlocked Cinder Relics, Boss Memories, and half your Shards endure.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 py-3 border-y border-[var(--border)] text-xs">
+          <div>
+            <span className="text-[var(--muted)] block">Year Reached</span>
+            <span className="font-ledger text-base font-semibold text-[var(--fg)]">Y{c.year}</span>
+          </div>
+          <div>
+            <span className="text-[var(--muted)] block">Bastions</span>
+            <span className="font-ledger text-base font-semibold text-[var(--fg)]">
+              {state.clearedStages.filter((i) => i < 8).length}/8
+            </span>
+          </div>
+          <div>
+            <span className="text-[var(--muted)] block">Parries / Raids</span>
+            <span className="font-ledger text-base font-semibold text-[var(--fg)]">
+              {c.totalParries} / {c.raidsRepelled}
+            </span>
+          </div>
+          <div>
+            <span className="text-[var(--muted)] block">Oathstones</span>
+            <span className="font-ledger text-base font-semibold text-[var(--accent)]">
+              +{rates.oathstoneProjection}
+            </span>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          data-start="true"
+          onClick={onRekindle}
+          className="accent-btn w-full min-h-[48px] rounded-xl text-sm font-display font-bold tracking-wide cursor-pointer"
+        >
+          Kindle Next Cycle
         </button>
       </div>
     </div>

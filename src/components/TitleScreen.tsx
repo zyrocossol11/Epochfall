@@ -5,6 +5,9 @@ interface TitleScreenProps {
   hasSave: boolean;
   savedEmpireName?: string;
   savedEpoch?: number;
+  savedCycle?: number;
+  savedOathstones?: number;
+  savedTorments?: number;
   userName?: string | null;
   onStart: (continueExisting: boolean) => void;
   onSignIn: () => void;
@@ -27,6 +30,9 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   hasSave,
   savedEmpireName,
   savedEpoch,
+  savedCycle,
+  savedOathstones,
+  savedTorments,
   userName,
   onStart,
   onSignIn,
@@ -155,7 +161,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               Epochfall
             </h1>
             <p className="text-[15px] sm:text-base leading-relaxed text-[#CBD5E1] max-w-sm">
-              Raise a settlement across five historical eras, forge alliances, and defeat the Ancient World-Eater.
+              Endure ash winters, parry relentless gatekeepers, and claim Oathstones across punishing cycles.
             </p>
           </div>
 
@@ -202,8 +208,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
           <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-[#CBD5E1]">
             {hasSave && savedEmpireName ? (
               <>
-                <span>
-                  {savedEmpireName} <span aria-hidden="true">·</span> Epoch {savedEpoch ?? 1}
+                <span className="font-ledger">
+                  {savedEmpireName} · Ep.{savedEpoch ?? 1} · Cycle {savedCycle ?? 1}
+                  {(savedOathstones ?? 0) > 0 ? ` · ${savedOathstones} Oath` : ''}
+                  {(savedTorments ?? 0) > 0 ? ` · T${savedTorments}` : ''}
                 </span>
                 <span aria-hidden="true" className="text-[#64748B]">
                   ·
@@ -233,7 +241,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
 
       <div className="relative z-10 w-full max-w-7xl mx-auto px-6 sm:px-12 pb-6 pt-4">
         <p className="text-xs font-ledger text-[#CBD5E1]/85 hud-text-shadow">
-          Enter Start · Space Gather · 1–5 Tactics
+          Enter Start · Space Gather / Deflect · Q/E Stance · F Flask · P Pause · T Focus
         </p>
       </div>
     </div>

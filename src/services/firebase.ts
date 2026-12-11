@@ -1,9 +1,14 @@
 import { initializeApp } from 'firebase/app';
 import {
+  browserLocalPersistence,
   browserPopupRedirectResolver,
-  getAuth,
+  browserSessionPersistence,
+  getRedirectResult,
   GoogleAuthProvider,
+  indexedDBLocalPersistence,
+  initializeAuth,
   onAuthStateChanged,
+  signInWithCredential,
   signInWithPopup,
   signOut,
   type User,
@@ -56,11 +61,75 @@ export interface FirestoreErrorInfo {
   };
 }
 
-const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-export const auth = getAuth(app);
+interface GisTokenResponse {
+  access_token?: string;
+  error?: string;
+  error_description?: string;
+}
+
+interface GisError {
+  type?: string;
+  message?: string;
+}
+
+interface GisTokenClient {
+  requestAccessToken: (overrideConfig?: { prompt?: string }) => void;
+}
+
+declare global {
+  interface Window {
+    google?: {
+      accounts?: {
+        oauth2?: {
+          initTokenClient: (config: {
+            client_id: string;
+            scope: string;
+            prompt?: string;
+            callback: (resp: GisTokenResponse) => void;
+            error_callback?: (err: GisError) => void;
+          }) => GisTokenClient;
+        };
+      };
+    };
+  }
+}
+
+const readEnv = (key: string): string | undefined =>
+  (import.meta.env[key] as string | undefined)?.trim() || undefined;
+
+const envAuthDomain = readEnv('VITE_FIREBASE_AUTH_DOMAIN');
+const envOAuthClientId = readEnv('VITE_FIREBASE_OAUTH_CLIENT_ID');
+const isSameFirebaseHost =
+  typeof window !== 'undefined' &&
+  (window.location.hostname.endsWith('.firebaseapp.com') || window.location.hostname.endsWith('.web.app'));
+const effectiveAuthDomain =
+  envAuthDomain || (isSameFirebaseHost ? window.location.host : firebaseConfig.authDomain);
+const effectiveDatabaseId = readEnv('VITE_FIREBASE_DATABASE_ID') ?? firebaseConfig.firestoreDatabaseId;
+
+const app = initializeApp({
+  apiKey: readEnv('VITE_FIREBASE_API_KEY') ?? firebaseConfig.apiKey,
+  authDomain: effectiveAuthDomain,
+  projectId: readEnv('VITE_FIREBASE_PROJECT_ID') ?? firebaseConfig.projectId,
+  storageBucket: readEnv('VITE_FIREBASE_STORAGE_BUCKET') ?? firebaseConfig.storageBucket,
+  messagingSenderId: readEnv('VITE_FIREBASE_MESSAGING_SENDER_ID') ?? firebaseConfig.messagingSenderId,
+  appId: readEnv('VITE_FIREBASE_APP_ID') ?? firebaseConfig.appId,
+});
+export const db = effectiveDatabaseId ? getFirestore(app, effectiveDatabaseId) : getFirestore(app);
+export const auth = initializeAuth(app, {
+  persistence: [indexedDBLocalPersistence, browserLocalPersistence, browserSessionPersistence],
+  popupRedirectResolver: browserPopupRedirectResolver,
+});
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export function isStandalonePWA(): boolean {
+  if (typeof window === 'undefined') return false;
+  return (
+    window.matchMedia('(display-mode: standalone)').matches ||
+    window.matchMedia('(display-mode: fullscreen)').matches ||
+    Boolean((window.navigator as Navigator & { standalone?: boolean }).standalone)
+  );
+}
 
 export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null): never {
   const errInfo: FirestoreErrorInfo = {
@@ -102,9 +171,70 @@ export function subscribeToAuth(cb: (user: User | null) => void): () => void {
   return onAuthStateChanged(auth, cb);
 }
 
-export async function signInWithGoogle(): Promise<User> {
-  const result = await signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
-  return result.user;
+if (typeof window !== 'undefined') {
+  void getRedirectResult(auth, browserPopupRedirectResolver).catch(() => {
+    // Ignore stale/empty redirect state on normal page loads
+  });
+}
+
+function signInWithGisToken(clientId: string): Promise<User> {
+  const oauth2 = window.google?.accounts?.oauth2;
+  if (!oauth2) {
+    return Promise.reject(Object.assign(new Error('GIS unavailable'), { code: 'gis/unavailable' }));
+  }
+  return new Promise<User>((resolve, reject) => {
+    const client = oauth2.initTokenClient({
+      client_id: clientId,
+      scope: 'openid email profile',
+      prompt: 'select_account',
+      callback: (resp) => {
+        if (resp.error || !resp.access_token) {
+          reject(
+            Object.assign(new Error(resp.error_description || resp.error || 'OAuth token error'), {
+              code: `gis/${resp.error || 'token_error'}`,
+            })
+          );
+          return;
+        }
+        const credential = GoogleAuthProvider.credential(null, resp.access_token);
+        signInWithCredential(auth, credential).then(
+          (res) => resolve(res.user),
+          (err) => reject(err)
+        );
+      },
+      error_callback: (err) => {
+        reject(
+          Object.assign(new Error(err.message || err.type || 'Popup error'), {
+            code: `gis/${err.type || 'popup_error'}`,
+          })
+        );
+      },
+    });
+    // Must execute synchronously within the click gesture so mobile PWAs allow the window
+    client.requestAccessToken({ prompt: 'select_account' });
+  });
+}
+
+export function signInWithGoogle(): Promise<User> {
+  const host = typeof window !== 'undefined' ? window.location.hostname : '';
+  const isAiStudioHost = /^ais-(dev|pre|mob)-.+\.run\.app$/i.test(host);
+  const clientId = envOAuthClientId || (firebaseConfig as { oAuthClientId?: string }).oAuthClientId?.trim();
+  const isCrossOriginAuthDomain =
+    typeof window !== 'undefined' && effectiveAuthDomain !== window.location.host;
+
+  // In installed standalone PWAs where the origin is allowlisted on the Google OAuth
+  // client (AI Studio URLs or a custom client via VITE_FIREBASE_OAUTH_CLIENT_ID),
+  // use Google Identity Services directly to bypass cross-origin sessionStorage loss.
+  if (
+    isStandalonePWA() &&
+    isCrossOriginAuthDomain &&
+    (isAiStudioHost || Boolean(envOAuthClientId)) &&
+    clientId &&
+    window.google?.accounts?.oauth2
+  ) {
+    return signInWithGisToken(clientId);
+  }
+  return signInWithPopup(auth, googleProvider, browserPopupRedirectResolver).then((r) => r.user);
 }
 
 export function formatAuthError(error: unknown): string {
@@ -116,13 +246,17 @@ export function formatAuthError(error: unknown): string {
     case 'auth/unauthorized-domain':
       return 'This domain is not authorized for Google Sign-In. Open the hosted app URL or add this domain in Firebase Auth settings.';
     case 'auth/popup-blocked':
+    case 'gis/popup_failed_to_open':
       return 'The sign-in popup was blocked by your browser. Allow popups for this site and try again.';
     case 'auth/popup-closed-by-user':
     case 'auth/cancelled-popup-request':
+    case 'gis/popup_closed':
+    case 'gis/access_denied':
       return 'Google sign-in was cancelled.';
+    case 'auth/missing-initial-state':
     case 'auth/operation-not-supported-in-this-environment':
     case 'auth/web-storage-unsupported':
-      return 'Google sign-in is blocked in this embedded view or privacy mode. Open the app in a standalone browser tab to sign in.';
+      return 'Your browser isolated sign-in storage inside the installed PWA. Try updating/reopening the PWA or signing in from your main browser tab.';
     case 'auth/invalid-action-code':
     case 'auth/invalid-continue-uri':
     case 'auth/missing-continue-uri':
@@ -132,8 +266,8 @@ export function formatAuthError(error: unknown): string {
       return 'Network error during Google sign-in. Check your connection and try again.';
     default:
       return code
-        ? `Google sign-in failed (${code}). Try opening the app in a standalone browser tab.`
-        : 'Google sign-in could not complete. Try opening the app in a standalone browser tab.';
+        ? `Google sign-in failed (${code}). Try opening the app in a regular browser tab.`
+        : 'Google sign-in could not complete. Try opening the app in a regular browser tab.';
   }
 }
 
@@ -172,6 +306,7 @@ function serializeSaveStateForFirestore(state: EmpireState) {
     totalBattlesWon: Math.max(0, Math.floor(state.totalBattlesWon)),
     activeEdicts: state.activeEdicts,
     caravan: state.caravan,
+    crucible: state.crucible,
   };
 }
 

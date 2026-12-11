@@ -1,11 +1,19 @@
 import type { User } from 'firebase/auth';
-import { BookOpen, Castle, Handshake, Swords, Trophy } from 'lucide-react';
+import { BookOpen, Castle, ChevronDown, ChevronUp, Handshake, Swords, Trophy } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { CampaignView } from './components/CampaignView';
+import { CrisisAlertStrip } from './components/CrisisAlertStrip';
 import { DiplomacyView } from './components/DiplomacyView';
 import { EmpireView } from './components/EmpireView';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { PauseModal, SaveConflictModal, VictoryModal, WelcomeBackModal } from './components/GameModals';
+import {
+  CycleFallModal,
+  DilemmaModal,
+  PauseModal,
+  SaveConflictModal,
+  VictoryModal,
+  WelcomeBackModal,
+} from './components/GameModals';
 import { RankingsView } from './components/RankingsView';
 import { ResearchView } from './components/ResearchView';
 import { ResourceLedger } from './components/ResourceLedger';
@@ -16,52 +24,79 @@ import { audioEngine } from './game/audio';
 import {
   acceptCaravan,
   applyOfflineProgress,
+  applyWorkerPreset,
   ascendEmpire,
   assignJob,
   buryCorpses,
   buyBuilding,
+  buyPyreUpgrade,
   buyShopUpgrade,
+  canAfford,
   claimAchievement,
   claimDailyChallenge,
   createInitialState,
+  defendRaidBehindWalls,
   diplomacyGift,
+  dismissMigratedNotice,
+  drinkCrimsonFlask,
+  executeCycleFall,
   gatherResource,
   getHighestUnlockedStage,
+  getJobSlotCap,
   getRates,
+  payRaidTribute,
   recruitCitizen,
   recruitUnit,
   renameEmpire,
+  resolveDilemmaChoice,
   retreatBattle,
+  setBattleStance,
   setTaxMode,
   signTreaty,
+  spendCost,
   startBattle,
+  startRaidBattle,
   stepBattle,
   stepSimulation,
+  toggleBattlePause,
+  toggleBattleSlowMo,
+  toggleHearth,
+  toggleNextTorment,
+  toggleRelicEquip,
+  triggerDeflect,
   triggerPowerUp,
+  triggerRiposte,
   unlockTech,
+  useRecallBell,
   validateImportedState,
   type ShopItemId,
 } from './game/engine';
+import { triggerHaptic } from './game/haptics';
 import type {
   ActiveBattle,
   AfkReport,
   BasicResourceKey,
   BuildingId,
+  CombatStance,
   EmpireState,
+  EmpireSubTab,
   FactionId,
   JobId,
   LeaderboardCategory,
   LeaderboardRecord,
   PowerUpId,
+  PyreUpgradeId,
   SaveConflict,
   ScreenMode,
   SparklineMap,
   TabId,
   TaxMode,
   ToastMessage,
+  TormentSealId,
   TreatyType,
   UnitId,
   UserPreferences,
+  WorkerPresetId,
 } from './game/types';
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import {
@@ -94,6 +129,8 @@ const NAV_TABS: Array<{ id: TabId; label: string; icon: React.ComponentType<{ cl
   { id: 'rankings', label: 'Rankings', icon: Trophy },
 ];
 
+const STANCE_CYCLE: CombatStance[] = ['bulwark', 'flank', 'breaker'];
+
 function initSparklines(st: EmpireState): SparklineMap {
   return {
     food: [st.resources.food],
@@ -105,6 +142,19 @@ function initSparklines(st: EmpireState): SparklineMap {
   };
 }
 
+function shouldIgnoreSwipeTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  if (target.closest('[data-no-swipe="true"], input, textarea, select, [role="slider"]')) return true;
+  let el: Element | null = target;
+  while (el && el !== document.body) {
+    if (el.classList.contains('overflow-x-auto') && el.scrollWidth > el.clientWidth + 2) {
+      return true;
+    }
+    el = el.parentElement;
+  }
+  return false;
+}
+
 function EpochfallApp() {
   const autostart =
     typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('autostart') === '1';
@@ -113,6 +163,7 @@ function EpochfallApp() {
   const [hasSave, setHasSave] = useState<boolean>(() => Boolean(initialLoaded) || hasLocalSave());
   const [screen, setScreen] = useState<ScreenMode>(autostart ? 'playing' : 'title');
   const [activeTab, setActiveTab] = useState<TabId>('empire');
+  const [empireSubTab, setEmpireSubTab] = useState<EmpireSubTab>('manage');
   const [prefs, setPrefs] = useState<UserPreferences>(() => loadPreferences());
   const [empire, setEmpire] = useState<EmpireState>(() => initialLoaded ?? createInitialState(Date.now()));
   const [battle, setBattle] = useState<ActiveBattle | null>(null);
@@ -122,6 +173,8 @@ function EpochfallApp() {
   const [sparklines, setSparklines] = useState<SparklineMap>(() => initSparklines(empire));
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [dilemmaOpen, setDilemmaOpen] = useState(false);
+  const [showCycleFallModal, setShowCycleFallModal] = useState(false);
   const [afkReport, setAfkReport] = useState<AfkReport | null>(null);
   const [saveConflict, setSaveConflict] = useState<SaveConflict | null>(null);
   const [showVictoryModal, setShowVictoryModal] = useState(false);
@@ -141,18 +194,23 @@ function EpochfallApp() {
   const [lbFromCache, setLbFromCache] = useState(false);
   const [submittingScore, setSubmittingScore] = useState(false);
 
-  // Refs for decoupled simulation loop
+  // Refs for decoupled simulation loop & touch gestures
   const stateRef = useRef<EmpireState>(empire);
   const battleRef = useRef<ActiveBattle | null>(battle);
   const screenRef = useRef<ScreenMode>(screen);
   const prefsRef = useRef<UserPreferences>(prefs);
+  const activeTabRef = useRef<TabId>(activeTab);
+  const showCycleFallRef = useRef<boolean>(showCycleFallModal);
   const settlementCanvasRef = useRef<SettlementCanvasHandle | null>(null);
   const accumRef = useRef({ starve: 0, immigrate: 0, plague: 0, goldFrac: 0 });
   const lastCloudHashRef = useRef<string>('');
   const lastCloudSyncRef = useRef<number>(0);
+  const swipeStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
 
   screenRef.current = screen;
   prefsRef.current = prefs;
+  activeTabRef.current = activeTab;
+  showCycleFallRef.current = showCycleFallModal;
 
   const pushToast = useCallback((text: string, tone: ToastMessage['tone'] = 'neutral') => {
     const id = `t_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`;
@@ -179,9 +237,9 @@ function EpochfallApp() {
 
   // Sync document.body.dataset.state immediately
   useEffect(() => {
-    document.body.dataset.state = showVictoryModal ? 'gameover' : screen;
+    document.body.dataset.state = showVictoryModal || showCycleFallModal ? 'gameover' : screen;
     audioEngine.setPaused(screen === 'paused');
-  }, [screen, showVictoryModal]);
+  }, [screen, showCycleFallModal, showVictoryModal]);
 
   // Apply dual theme synced with prefers-color-scheme when set to 'system'
   useEffect(() => {
@@ -202,8 +260,16 @@ function EpochfallApp() {
   }, [prefs]);
 
   useEffect(() => {
-    audioEngine.setMode(battle?.outcome === 'ongoing' ? (battle.isBoss ? 'boss' : 'battle') : 'calm');
-  }, [battle?.outcome, battle?.isBoss]);
+    audioEngine.setMode(battle?.outcome === 'ongoing' ? (battle.isBoss || battle.isGatekeeper ? 'boss' : 'battle') : 'calm');
+  }, [battle?.outcome, battle?.isBoss, battle?.isGatekeeper]);
+
+  useEffect(() => {
+    audioEngine.setAtmosphere({
+      doom: empire.doom,
+      blizzard: empire.crucible.blizzardActive,
+      winter: empire.crucible.season === 'ashWinter',
+    });
+  }, [empire.doom, empire.crucible.blizzardActive, empire.crucible.season]);
 
   // Register VitePWA SW gently in supporting browsers
   useEffect(() => {
@@ -230,7 +296,7 @@ function EpochfallApp() {
       const now = Date.now();
       if (!force && now - lastCloudSyncRef.current < 60_000) return;
       const st = stateRef.current;
-      const hash = `${st.empireName}|${st.epoch}|${Math.floor(st.resources.gold)}|${st.population}|${st.techs.length}|${st.clearedStages.length}|${st.totalClicks}`;
+      const hash = `${st.empireName}|${st.epoch}|${Math.floor(st.resources.gold)}|${st.population}|${st.techs.length}|${st.clearedStages.length}|${st.totalClicks}|${st.crucible.oathstones}|${st.crucible.year}|${st.crucible.season}`;
       if (!force && hash === lastCloudHashRef.current) return;
 
       setSyncing(true);
@@ -395,11 +461,13 @@ function EpochfallApp() {
       const rawDt = Math.min(0.05, Math.max(0, (now - last) / 1000));
       last = now;
 
-      if (screenRef.current === 'playing') {
+      if (screenRef.current === 'playing' && !showCycleFallRef.current) {
         const wallNow = Date.now();
         let nextSt = stateRef.current;
-        const simRes = stepSimulation(nextSt, rawDt, wallNow, accumRef.current);
+        const inOngoingBattle = battleRef.current?.outcome === 'ongoing';
+        const simRes = stepSimulation(nextSt, rawDt, wallNow, accumRef.current, inOngoingBattle);
         nextSt = simRes.state;
+        const hapticsOn = prefsRef.current.hapticsEnabled;
 
         for (const ev of simRes.events) {
           if (ev.type === 'achievement') {
@@ -414,6 +482,28 @@ function EpochfallApp() {
             audioEngine.playTelegraph();
             pushToast(ev.label ?? 'Jörmun-Kael has awakened!', 'danger');
             maybeNotify('Epochfall — Doom Clock', 'The Ancient World-Eater awaits in Campaign.');
+          } else if (ev.type === 'raidHorn') {
+            audioEngine.playRaidHorn();
+            triggerHaptic('horn', hapticsOn);
+            pushToast(ev.label ?? 'Raid horn echoes beyond the walls!', ev.tone ?? 'warn');
+            maybeNotify('Epochfall — Incoming Raid', ev.label ?? 'Raiders march on your gates.');
+          } else if (ev.type === 'raidBreach') {
+            audioEngine.playDefeat();
+            triggerHaptic('guardBreak', hapticsOn);
+            pushToast(ev.label ?? 'Raiders breached the settlement!', 'danger');
+          } else if (ev.type === 'dilemma') {
+            audioEngine.playBell();
+            pushToast(ev.label ?? 'A Council Dispatch awaits your decree.', 'warn');
+          } else if (ev.type === 'season') {
+            pushToast(ev.label ?? 'The season has turned.', ev.tone ?? 'neutral');
+          } else if (ev.type === 'cycleFall') {
+            audioEngine.playDefeat();
+            triggerHaptic('guardBreak', hapticsOn);
+            showCycleFallRef.current = true;
+            setShowCycleFallModal(true);
+            saveLocalState(nextSt);
+          } else if (ev.type === 'blightSurge') {
+            pushToast(ev.label ?? 'Blight spreads through the lower quarter.', 'danger');
           }
         }
 
@@ -424,24 +514,49 @@ function EpochfallApp() {
           nextBt = btRes.battle;
           for (const ev of btRes.events) {
             if (ev.type === 'telegraph') audioEngine.playTelegraph();
-            else if (ev.type === 'block') audioEngine.playBlock();
-            else if (ev.type === 'hitPlayer') audioEngine.playHitPlayer();
-            else if (ev.type === 'phase') {
-              audioEngine.playTelegraph();
+            else if (ev.type === 'parry') {
+              audioEngine.playParry();
+              triggerHaptic('parry', hapticsOn);
+            } else if (ev.type === 'guardBreak') {
+              audioEngine.playGuardBreak();
+              triggerHaptic('guardBreak', hapticsOn);
+              if (ev.label) pushToast(ev.label, ev.tone ?? 'warn');
+            } else if (ev.type === 'block') {
+              audioEngine.playGuardHit();
+              triggerHaptic('hit', hapticsOn);
+            } else if (ev.type === 'hitPlayer') {
+              audioEngine.playHitPlayer();
+              triggerHaptic('hit', hapticsOn);
+            } else if (ev.type === 'rout' || ev.type === 'stalwart') {
+              if (ev.label) pushToast(ev.label, ev.tone ?? 'neutral');
+            } else if (ev.type === 'phase') {
+              audioEngine.playRaidHorn();
+              triggerHaptic('horn', hapticsOn);
               pushToast(ev.label ?? 'Boss phase shift!', 'warn');
+            } else if (ev.type === 'bloodstainDrop') {
+              audioEngine.playBell();
+              if (ev.label) pushToast(ev.label, 'danger');
+            } else if (ev.type === 'bloodstainRecover') {
+              audioEngine.playBell();
+              triggerHaptic('bell', hapticsOn);
+              if (ev.label) pushToast(ev.label, 'good');
             } else if (ev.type === 'victory') {
               audioEngine.playVictory();
-              pushToast(ev.label ?? 'Stage conquered!', 'good');
+              triggerHaptic('riposte', hapticsOn);
+              pushToast(ev.label ?? 'Foe felled!', 'good');
               saveLocalState(nextSt);
               void syncToCloud(false);
             } else if (ev.type === 'bossVictory') {
               audioEngine.playVictory();
+              triggerHaptic('riposte', hapticsOn);
               saveLocalState(nextSt);
               setShowVictoryModal(true);
               void syncToCloud(true);
             } else if (ev.type === 'defeat') {
               audioEngine.playDefeat();
-              pushToast(ev.label ?? 'Assault repelled.', 'danger');
+              triggerHaptic('guardBreak', hapticsOn);
+              pushToast(ev.label ?? 'Host shattered.', 'danger');
+              saveLocalState(nextSt);
             }
           }
           battleRef.current = nextBt;
@@ -511,6 +626,21 @@ function EpochfallApp() {
     }
   }, []);
 
+  const handleToggleSection = useCallback((id: string) => {
+    setPrefs((p) => ({
+      ...p,
+      collapsedSections: {
+        ...p.collapsedSections,
+        [id]: !p.collapsedSections[id],
+      },
+    }));
+  }, []);
+
+  const handleExpandAllSections = useCallback(() => {
+    setPrefs((p) => ({ ...p, collapsedSections: {}, mobileNavHidden: false }));
+    pushToast('All sections expanded.', 'neutral');
+  }, [pushToast]);
+
   const handleStart = useCallback(
     (continueExisting: boolean) => {
       audioEngine.unlock();
@@ -531,6 +661,8 @@ function EpochfallApp() {
         setSelectedStageIndex(0);
         setAfkReport(null);
         setShowVictoryModal(false);
+        setShowCycleFallModal(false);
+        setDilemmaOpen(false);
       }
       setScreen('playing');
     },
@@ -547,6 +679,7 @@ function EpochfallApp() {
       }
       commitState(res.state);
       audioEngine.playGather(res.crit);
+      triggerHaptic('tap', prefsRef.current.hapticsEnabled);
       const label = `${res.crit ? 'Crit ' : ''}+${res.gained} ${kind[0].toUpperCase()}${kind.slice(1)}`;
       settlementCanvasRef.current?.spawnPopup(label, res.crit ? '#FDE047' : '#F8FAFC', kind);
       if (res.byproduct) {
@@ -563,6 +696,7 @@ function EpochfallApp() {
       if (res.bought > 0) {
         commitState(res.state, true);
         audioEngine.playBuild();
+        triggerHaptic('tap', prefsRef.current.hapticsEnabled);
       }
     },
     [commitState]
@@ -574,6 +708,7 @@ function EpochfallApp() {
     if (res.recruited > 0) {
       commitState(res.state, true);
       audioEngine.playBuild();
+      triggerHaptic('tap', prefsRef.current.hapticsEnabled);
     }
   }, [commitState]);
 
@@ -583,6 +718,224 @@ function EpochfallApp() {
     },
     [commitState]
   );
+
+  const handleApplyWorkerPreset = useCallback(
+    (preset: WorkerPresetId) => {
+      audioEngine.unlock();
+      const next = applyWorkerPreset(stateRef.current, preset, getJobSlotCap);
+      commitState(next, true);
+      setPrefs((p) => ({ ...p, workerPreset: preset }));
+      audioEngine.playStance();
+      triggerHaptic('tap', prefsRef.current.hapticsEnabled);
+      pushToast(`Workforce shifted to ${preset} preset.`, 'neutral');
+    },
+    [commitState, pushToast]
+  );
+
+  const handleToggleHearth = useCallback(() => {
+    audioEngine.unlock();
+    const next = toggleHearth(stateRef.current);
+    commitState(next, true);
+    audioEngine.playBuild();
+    triggerHaptic('tap', prefsRef.current.hapticsEnabled);
+    pushToast(next.crucible.hearthLit ? 'Central Hearth lit.' : 'Central Hearth banked to save Wood.', 'neutral');
+  }, [commitState, pushToast]);
+
+  const handleBuyPyreUpgrade = useCallback(
+    (id: PyreUpgradeId) => {
+      audioEngine.unlock();
+      const res = buyPyreUpgrade(stateRef.current, id);
+      if (res.ok) {
+        commitState(res.state, true);
+        audioEngine.playTech();
+        triggerHaptic('bell', prefsRef.current.hapticsEnabled);
+        pushToast('Ashen Pyre vow kindled.', 'good');
+      } else if (res.reason) {
+        pushToast(res.reason, 'warn');
+      }
+    },
+    [commitState, pushToast]
+  );
+
+  const handleToggleRelicEquip = useCallback(
+    (relicId: string) => {
+      audioEngine.unlock();
+      const res = toggleRelicEquip(stateRef.current, relicId);
+      if (res.ok) {
+        commitState(res.state, true);
+        audioEngine.playStance();
+        triggerHaptic('stance', prefsRef.current.hapticsEnabled);
+      } else if (res.reason) {
+        pushToast(res.reason, 'warn');
+      }
+    },
+    [commitState, pushToast]
+  );
+
+  const handleToggleNextTorment = useCallback(
+    (id: TormentSealId) => {
+      audioEngine.unlock();
+      commitState(toggleNextTorment(stateRef.current, id), true);
+      audioEngine.playStance();
+    },
+    [commitState]
+  );
+
+  const handleUseRecallBell = useCallback(() => {
+    audioEngine.unlock();
+    const res = useRecallBell(stateRef.current, Date.now());
+    if (res.ok) {
+      commitState(res.state, true);
+      audioEngine.playBell();
+      triggerHaptic('bell', prefsRef.current.hapticsEnabled);
+      pushToast('Bloodstain wealth reclaimed by Recall Bell.', 'good');
+    } else if (res.reason) {
+      pushToast(res.reason, 'warn');
+    }
+  }, [commitState, pushToast]);
+
+  const handleResolveDilemma = useCallback(
+    (choiceId: string) => {
+      audioEngine.unlock();
+      const now = Date.now();
+      const housingCap = getRates(stateRef.current, now).housingCap;
+      const res = resolveDilemmaChoice(stateRef.current, choiceId, now, canAfford, spendCost, housingCap);
+      if (res.ok) {
+        commitState(res.state, true);
+        setDilemmaOpen(false);
+        audioEngine.playTech();
+        triggerHaptic('bell', prefsRef.current.hapticsEnabled);
+        pushToast(
+          res.grantedRelic ? `Decree enacted · Relic claimed!` : 'Council decree enacted.',
+          'good'
+        );
+      } else if (res.reason) {
+        pushToast(res.reason, 'warn');
+      }
+    },
+    [commitState, pushToast]
+  );
+
+  const handleSallyForthRaid = useCallback(() => {
+    audioEngine.unlock();
+    const res = startRaidBattle(stateRef.current, Date.now());
+    if (res.battle) {
+      battleRef.current = res.battle;
+      setBattle(res.battle);
+      audioEngine.playRaidHorn();
+      triggerHaptic('horn', prefsRef.current.hapticsEnabled);
+    } else if (res.reason) {
+      pushToast(res.reason, 'warn');
+    }
+  }, [pushToast]);
+
+  const handlePayRaidTribute = useCallback(() => {
+    audioEngine.unlock();
+    const res = payRaidTribute(stateRef.current, Date.now());
+    if (res.ok) {
+      commitState(res.state, true);
+      audioEngine.playBuild();
+      pushToast('Danegeld paid — the warband withdraws.', 'neutral');
+    } else if (res.reason) {
+      pushToast(res.reason, 'warn');
+    }
+  }, [commitState, pushToast]);
+
+  const handleHoldBehindWalls = useCallback(() => {
+    audioEngine.unlock();
+    const now = Date.now();
+    const curRates = getRates(stateRef.current, now);
+    const res = defendRaidBehindWalls(stateRef.current, curRates, now);
+    commitState(res.state, true);
+    if (res.won) {
+      audioEngine.playVictory();
+      triggerHaptic('riposte', prefsRef.current.hapticsEnabled);
+      pushToast(res.summary, 'good');
+    } else {
+      audioEngine.playDefeat();
+      triggerHaptic('guardBreak', prefsRef.current.hapticsEnabled);
+      pushToast(res.summary, 'danger');
+    }
+  }, [commitState, pushToast]);
+
+  const handleSetStance = useCallback((stance: CombatStance) => {
+    const bt = battleRef.current;
+    if (!bt || bt.outcome !== 'ongoing') return;
+    audioEngine.unlock();
+    const res = setBattleStance(bt, stance);
+    if (res.changed) {
+      battleRef.current = res.battle;
+      setBattle(res.battle);
+      audioEngine.playStance();
+      triggerHaptic('stance', prefsRef.current.hapticsEnabled);
+    }
+  }, []);
+
+  const handleDeflect = useCallback(() => {
+    const bt = battleRef.current;
+    if (!bt || bt.outcome !== 'ongoing') return;
+    audioEngine.unlock();
+    const res = triggerDeflect(stateRef.current, bt, Date.now());
+    if (res.fired) {
+      battleRef.current = res.battle;
+      setBattle(res.battle);
+      audioEngine.playStance();
+      triggerHaptic('tap', prefsRef.current.hapticsEnabled);
+    } else if (res.reason) {
+      pushToast(res.reason, 'warn');
+    }
+  }, [pushToast]);
+
+  const handleRiposte = useCallback(() => {
+    const bt = battleRef.current;
+    if (!bt || bt.outcome !== 'ongoing') return;
+    audioEngine.unlock();
+    const res = triggerRiposte(stateRef.current, bt, Date.now());
+    if (res.fired) {
+      commitState(res.state, res.recoveredBloodstain);
+      battleRef.current = res.battle;
+      setBattle(res.battle);
+      audioEngine.playRiposte();
+      triggerHaptic('riposte', prefsRef.current.hapticsEnabled);
+      if (res.recoveredBloodstain) {
+        pushToast('Bloodstain wealth reclaimed via Riposte!', 'good');
+      }
+    }
+  }, [commitState, pushToast]);
+
+  const handleDrinkFlask = useCallback(() => {
+    const bt = battleRef.current;
+    if (!bt || bt.outcome !== 'ongoing') return;
+    audioEngine.unlock();
+    const res = drinkCrimsonFlask(stateRef.current, bt, Date.now());
+    if (res.fired) {
+      battleRef.current = res.battle;
+      setBattle(res.battle);
+      audioEngine.playFlask();
+      triggerHaptic('flask', prefsRef.current.hapticsEnabled);
+    } else if (res.reason) {
+      pushToast(res.reason, 'warn');
+    }
+  }, [pushToast]);
+
+  const handleToggleBattlePause = useCallback(() => {
+    const bt = battleRef.current;
+    if (!bt || bt.outcome !== 'ongoing') return;
+    const next = toggleBattlePause(bt);
+    battleRef.current = next;
+    setBattle(next);
+  }, []);
+
+  const handleToggleBattleSlowMo = useCallback(() => {
+    const bt = battleRef.current;
+    if (!bt || bt.outcome !== 'ongoing') return;
+    const next = toggleBattleSlowMo(bt);
+    if (next !== bt) {
+      battleRef.current = next;
+      setBattle(next);
+      triggerHaptic('tap', prefsRef.current.hapticsEnabled);
+    }
+  }, []);
 
   const handleUnlockTech = useCallback(
     (techId: string) => {
@@ -611,6 +964,7 @@ function EpochfallApp() {
         battleRef.current = res.battle;
         setBattle(res.battle);
         audioEngine.playPowerUp(id);
+        triggerHaptic('tap', prefsRef.current.hapticsEnabled);
       } else if (res.reason) {
         pushToast(res.reason, 'warn');
       }
@@ -623,22 +977,61 @@ function EpochfallApp() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (screenRef.current === 'title') return;
-      if (e.key === 'Escape' || e.key.toLowerCase() === 'p') {
+      const key = e.key.toLowerCase();
+
+      if (e.key === 'Escape') {
         if (settingsOpen) {
           setSettingsOpen(false);
           return;
         }
-        if (showVictoryModal || afkReport || saveConflict) return;
+        if (dilemmaOpen) {
+          setDilemmaOpen(false);
+          return;
+        }
+        if (showVictoryModal || showCycleFallModal || afkReport || saveConflict) return;
         e.preventDefault();
         setScreen((prev) => (prev === 'paused' ? 'playing' : 'paused'));
         return;
       }
-      if (screenRef.current !== 'playing' || settingsOpen) return;
-      if (e.key === ' ' && activeTab === 'empire' && !e.repeat) {
+
+      if (key === 'p' && !e.repeat) {
+        if (settingsOpen || dilemmaOpen || showVictoryModal || showCycleFallModal || afkReport || saveConflict) return;
         e.preventDefault();
-        handleGather('food');
+        if (battleRef.current?.outcome === 'ongoing' && screenRef.current === 'playing') {
+          handleToggleBattlePause();
+        } else {
+          setScreen((prev) => (prev === 'paused' ? 'playing' : 'paused'));
+        }
+        return;
       }
-      if (battleRef.current?.outcome === 'ongoing' && !e.repeat) {
+
+      if (screenRef.current !== 'playing' || settingsOpen || dilemmaOpen || showCycleFallModal) return;
+
+      const bt = battleRef.current;
+      if (bt?.outcome === 'ongoing' && !e.repeat) {
+        if (e.key === ' ') {
+          e.preventDefault();
+          if (bt.riposteReady) handleRiposte();
+          else handleDeflect();
+          return;
+        }
+        if (key === 'f') {
+          e.preventDefault();
+          handleDrinkFlask();
+          return;
+        }
+        if (key === 't') {
+          e.preventDefault();
+          handleToggleBattleSlowMo();
+          return;
+        }
+        if (key === 'q' || key === 'e') {
+          e.preventDefault();
+          const idx = STANCE_CYCLE.indexOf(bt.playerStance);
+          const nextIdx = (idx + (key === 'e' ? 1 : STANCE_CYCLE.length - 1)) % STANCE_CYCLE.length;
+          handleSetStance(STANCE_CYCLE[nextIdx]);
+          return;
+        }
         const map: Record<string, PowerUpId> = {
           '1': 'shieldWall',
           '2': 'artillery',
@@ -649,12 +1042,62 @@ function EpochfallApp() {
         if (map[e.key]) {
           e.preventDefault();
           handlePowerUp(map[e.key]);
+          return;
         }
+      } else if (e.key === ' ' && activeTab === 'empire' && !e.repeat) {
+        e.preventDefault();
+        handleGather('food');
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeTab, afkReport, handleGather, handlePowerUp, saveConflict, settingsOpen, showVictoryModal]);
+  }, [
+    activeTab,
+    afkReport,
+    dilemmaOpen,
+    handleDeflect,
+    handleDrinkFlask,
+    handleGather,
+    handlePowerUp,
+    handleRiposte,
+    handleSetStance,
+    handleToggleBattlePause,
+    handleToggleBattleSlowMo,
+    saveConflict,
+    settingsOpen,
+    showCycleFallModal,
+    showVictoryModal,
+  ]);
+
+  // Mobile horizontal swipe tab navigation
+  const handleTouchStart = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
+    if (!prefsRef.current.swipeNavEnabled) return;
+    if (battleRef.current?.outcome === 'ongoing') return;
+    if (e.touches.length !== 1) return;
+    if (shouldIgnoreSwipeTarget(e.target)) return;
+    const t = e.touches[0];
+    swipeStartRef.current = { x: t.clientX, y: t.clientY, time: Date.now() };
+  }, []);
+
+  const handleTouchEnd = useCallback((e: React.TouchEvent<HTMLDivElement>) => {
+    const start = swipeStartRef.current;
+    swipeStartRef.current = null;
+    if (!start || !prefsRef.current.swipeNavEnabled) return;
+    if (battleRef.current?.outcome === 'ongoing') return;
+    if (e.changedTouches.length !== 1) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    const dt = Date.now() - start.time;
+    if (dt > 550 || Math.abs(dx) < 64 || Math.abs(dx) < Math.abs(dy) * 1.45) return;
+    const idx = NAV_TABS.findIndex((tab) => tab.id === activeTabRef.current);
+    if (idx < 0) return;
+    const nextIdx = dx < 0 ? Math.min(NAV_TABS.length - 1, idx + 1) : Math.max(0, idx - 1);
+    if (nextIdx !== idx) {
+      setActiveTab(NAV_TABS[nextIdx].id);
+      triggerHaptic('tap', prefsRef.current.hapticsEnabled);
+    }
+  }, []);
 
   const handleToggleNotifications = useCallback(async () => {
     if (prefs.notificationsEnabled) {
@@ -699,6 +1142,8 @@ function EpochfallApp() {
         setSelectedStageIndex(getHighestUnlockedStage(valid));
         setBattle(null);
         battleRef.current = null;
+        setShowCycleFallModal(false);
+        setDilemmaOpen(false);
         pushToast(`Imported ${valid.empireName}.`, 'good');
       } catch {
         pushToast('Could not read JSON file.', 'danger');
@@ -715,10 +1160,28 @@ function EpochfallApp() {
     battleRef.current = null;
     setSelectedStageIndex(0);
     setShowVictoryModal(false);
+    setShowCycleFallModal(false);
     setSettingsOpen(false);
     setActiveTab('empire');
     audioEngine.playTech();
     pushToast(`Ascended to Cycle ${next.ascensions + 1} (${next.legacyMultiplier}× legacy)!`, 'good');
+    void syncToCloud(true);
+  }, [commitState, pushToast, syncToCloud]);
+
+  const handleRekindleCycleFall = useCallback(() => {
+    const { state: next, earnedOathstones } = executeCycleFall(stateRef.current, Date.now());
+    commitState(next, true);
+    setSparklines(initSparklines(next));
+    setBattle(null);
+    battleRef.current = null;
+    setSelectedStageIndex(0);
+    setShowCycleFallModal(false);
+    setDilemmaOpen(false);
+    setActiveTab('empire');
+    setEmpireSubTab('pyre');
+    audioEngine.playBell();
+    triggerHaptic('bell', prefsRef.current.hapticsEnabled);
+    pushToast(`Cycle rekindled · +${earnedOathstones} Oathstones carved into the Pyre.`, 'good');
     void syncToCloud(true);
   }, [commitState, pushToast, syncToCloud]);
 
@@ -731,6 +1194,9 @@ function EpochfallApp() {
           hasSave={hasSave}
           savedEmpireName={hasSave ? empire.empireName : undefined}
           savedEpoch={hasSave ? empire.epoch : undefined}
+          savedCycle={hasSave ? empire.ascensions + 1 : undefined}
+          savedOathstones={hasSave ? empire.crucible.oathstones : undefined}
+          savedTorments={hasSave ? empire.crucible.activeTorments.length : undefined}
           userName={user?.displayName ?? null}
           onStart={handleStart}
           onSignIn={() => void handleSignIn()}
@@ -807,28 +1273,55 @@ function EpochfallApp() {
       </header>
 
       {/* Main Workspace */}
-      <div className="flex-1 w-full max-w-[1440px] mx-auto px-4 md:px-6 pt-4 md:pt-5 pb-[76px] md:pb-8 flex flex-col lg:flex-row gap-5 lg:gap-6 items-stretch lg:items-start">
+      <div
+        onTouchStart={handleTouchStart}
+        onTouchEnd={handleTouchEnd}
+        className={`flex-1 w-full max-w-[1440px] mx-auto px-4 md:px-6 pt-4 md:pt-5 ${
+          prefs.mobileNavHidden ? 'pb-16' : 'pb-[76px]'
+        } md:pb-8 flex flex-col lg:flex-row gap-5 lg:gap-6 items-stretch lg:items-start`}
+      >
         <ResourceLedger
           state={empire}
           rates={rates}
           sparklines={sparklines}
+          collapsedSections={prefs.collapsedSections}
+          onToggleSection={handleToggleSection}
+          onToggleHearth={handleToggleHearth}
           onSetTax={(m: TaxMode) => commitState(setTaxMode(stateRef.current, m))}
           onBuryCorpses={() => commitState(buryCorpses(stateRef.current, Date.now()), true)}
         />
 
-        <main className="flex-1 min-w-0">
+        <main className="flex-1 min-w-0 space-y-4">
+          <CrisisAlertStrip
+            state={empire}
+            rates={rates}
+            onJumpTab={setActiveTab}
+            onOpenDilemma={() => setDilemmaOpen(true)}
+            onToggleHearth={handleToggleHearth}
+          />
+
           {activeTab === 'empire' ? (
             <EmpireView
               state={empire}
               rates={rates}
               stepMode={prefs.stepMode}
               nowMs={nowMs}
+              subTab={empireSubTab}
+              activeWorkerPreset={prefs.workerPreset}
+              collapsedSections={prefs.collapsedSections}
               canvasRef={settlementCanvasRef}
+              onChangeSubTab={setEmpireSubTab}
+              onToggleSection={handleToggleSection}
               onChangeStep={(stepMode) => setPrefs((p) => ({ ...p, stepMode }))}
               onGather={handleGather}
               onBuyBuilding={handleBuyBuilding}
               onRecruitCitizen={handleRecruitCitizen}
               onAssignJob={handleAssignJob}
+              onApplyWorkerPreset={handleApplyWorkerPreset}
+              onBuyPyreUpgrade={handleBuyPyreUpgrade}
+              onToggleRelicEquip={handleToggleRelicEquip}
+              onToggleNextTorment={handleToggleNextTorment}
+              onDismissMigratedNotice={() => commitState(dismissMigratedNotice(stateRef.current), true)}
               onBuyShop={(id: ShopItemId) => {
                 const res = buyShopUpgrade(stateRef.current, id, Date.now());
                 if (res.ok) {
@@ -849,13 +1342,20 @@ function EpochfallApp() {
           ) : null}
 
           {activeTab === 'research' ? (
-            <ResearchView state={empire} onUnlockTech={handleUnlockTech} />
+            <ResearchView
+              state={empire}
+              collapsedSections={prefs.collapsedSections}
+              onToggleSection={handleToggleSection}
+              onUnlockTech={handleUnlockTech}
+            />
           ) : null}
 
           {activeTab === 'diplomacy' ? (
             <DiplomacyView
               state={empire}
               nowMs={nowMs}
+              collapsedSections={prefs.collapsedSections}
+              onToggleSection={handleToggleSection}
               onGift={(fid: FactionId) => {
                 const res = diplomacyGift(stateRef.current, fid, Date.now());
                 if (res.ok) {
@@ -892,6 +1392,13 @@ function EpochfallApp() {
               selectedStageIndex={selectedStageIndex}
               stepMode={prefs.stepMode}
               nowMs={nowMs}
+              mobileNavHidden={prefs.mobileNavHidden}
+              collapsedSections={prefs.collapsedSections}
+              onToggleSection={handleToggleSection}
+              onOpenRelics={() => {
+                setEmpireSubTab('relics');
+                setActiveTab('empire');
+              }}
               onSelectStage={setSelectedStageIndex}
               onChangeStep={(stepMode) => setPrefs((p) => ({ ...p, stepMode }))}
               onRecruitUnit={(uid: UnitId) => {
@@ -912,6 +1419,16 @@ function EpochfallApp() {
                   pushToast(res.reason, 'warn');
                 }
               }}
+              onSallyForthRaid={handleSallyForthRaid}
+              onPayRaidTribute={handlePayRaidTribute}
+              onHoldBehindWalls={handleHoldBehindWalls}
+              onUseRecallBell={handleUseRecallBell}
+              onSetStance={handleSetStance}
+              onDeflect={handleDeflect}
+              onRiposte={handleRiposte}
+              onDrinkFlask={handleDrinkFlask}
+              onToggleBattlePause={handleToggleBattlePause}
+              onToggleBattleSlowMo={handleToggleBattleSlowMo}
               onPowerUp={handlePowerUp}
               onRetreat={() => {
                 if (!battleRef.current) return;
@@ -946,36 +1463,57 @@ function EpochfallApp() {
         </main>
       </div>
 
-      {/* Mobile ergonomic fixed 5-tab bottom bar (56px; 48+56 = 104px <= 15% of 844px) */}
-      <nav
-        aria-label="Mobile navigation"
-        className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-14 pb-safe bg-[var(--surface)] border-t border-[var(--border)] grid grid-cols-5"
-      >
-        {NAV_TABS.map((tab) => {
-          const Icon = tab.icon;
-          const active = activeTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setActiveTab(tab.id)}
-              aria-current={active ? 'page' : undefined}
-              className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
-                active ? 'text-[var(--accent)] font-semibold' : 'text-[var(--muted)]'
-              }`}
-            >
-              <Icon className="w-[18px] h-[18px]" aria-hidden="true" />
-              <span className="text-[10px] leading-none whitespace-nowrap">{tab.label}</span>
-            </button>
-          );
-        })}
-      </nav>
+      {/* Collapsible / Tuckable Mobile Bottom Tab Bar (56px when visible; 48+56 = 104px <= 15% of 844px) */}
+      {prefs.mobileNavHidden ? (
+        <button
+          type="button"
+          aria-label="Show navigation tabs"
+          onClick={() => setPrefs((p) => ({ ...p, mobileNavHidden: false }))}
+          className="md:hidden fixed bottom-2.5 left-1/2 -translate-x-1/2 z-30 min-h-[44px] px-4 rounded-xl bg-[var(--surface)] border border-[var(--border)] text-xs font-semibold text-[var(--fg)] flex items-center gap-1.5 shadow-lg cursor-pointer"
+        >
+          <ChevronUp className="w-4 h-4 text-[var(--accent)]" aria-hidden="true" />
+          Tabs
+        </button>
+      ) : (
+        <nav
+          aria-label="Mobile navigation"
+          className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-14 pb-safe bg-[var(--surface)] border-t border-[var(--border)] grid grid-cols-6"
+        >
+          {NAV_TABS.map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                aria-current={active ? 'page' : undefined}
+                className={`min-h-[44px] flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors ${
+                  active ? 'text-[var(--accent)] font-semibold' : 'text-[var(--muted)]'
+                }`}
+              >
+                <Icon className="w-[18px] h-[18px]" aria-hidden="true" />
+                <span className="text-[10px] leading-none whitespace-nowrap">{tab.label}</span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            aria-label="Hide navigation tabs"
+            onClick={() => setPrefs((p) => ({ ...p, mobileNavHidden: true }))}
+            className="min-h-[44px] flex flex-col items-center justify-center gap-0.5 border-l border-[var(--border)] text-[var(--muted)] hover:text-[var(--fg)] cursor-pointer"
+          >
+            <ChevronDown className="w-[18px] h-[18px]" aria-hidden="true" />
+            <span className="text-[10px] leading-none whitespace-nowrap">Hide</span>
+          </button>
+        </nav>
+      )}
 
       {/* Non-intrusive offline indicator */}
       {!isOnline ? (
         <div
           role="status"
-          className="fixed bottom-16 md:bottom-4 left-4 z-40 px-3 py-1.5 rounded-lg bg-amber-700 text-white text-xs font-semibold"
+          className={`fixed ${prefs.mobileNavHidden ? 'bottom-3' : 'bottom-16'} md:bottom-4 left-4 z-40 px-3 py-1.5 rounded-lg bg-amber-700 text-white text-xs font-semibold`}
         >
           Offline Mode — Saving locally
         </div>
@@ -984,7 +1522,7 @@ function EpochfallApp() {
       {/* Toast stack */}
       <div
         aria-live="polite"
-        className="fixed bottom-16 md:bottom-5 right-4 z-40 flex flex-col gap-2 max-w-xs w-full pointer-events-none"
+        className={`fixed ${prefs.mobileNavHidden ? 'bottom-16' : 'bottom-16'} md:bottom-5 right-4 z-40 flex flex-col gap-2 max-w-xs w-full pointer-events-none`}
       >
         {toasts.map((t) => (
           <div
@@ -1017,6 +1555,7 @@ function EpochfallApp() {
         syncError={syncError}
         onClose={() => setSettingsOpen(false)}
         onUpdatePrefs={(patch) => setPrefs((p) => ({ ...p, ...patch }))}
+        onExpandAllSections={handleExpandAllSections}
         onToggleNotifications={() => void handleToggleNotifications()}
         onRenameEmpire={(name) => {
           commitState(renameEmpire(stateRef.current, name), true);
@@ -1037,10 +1576,28 @@ function EpochfallApp() {
           setBattle(null);
           battleRef.current = null;
           setSelectedStageIndex(0);
+          setShowCycleFallModal(false);
+          setDilemmaOpen(false);
           setSettingsOpen(false);
           pushToast('Local save reset.', 'neutral');
         }}
       />
+
+      {dilemmaOpen && empire.crucible.pendingDilemmaId ? (
+        <DilemmaModal
+          state={empire}
+          onChoose={handleResolveDilemma}
+          onDefer={() => setDilemmaOpen(false)}
+        />
+      ) : null}
+
+      {showCycleFallModal ? (
+        <CycleFallModal
+          state={empire}
+          rates={rates}
+          onRekindle={handleRekindleCycleFall}
+        />
+      ) : null}
 
       {afkReport ? <WelcomeBackModal report={afkReport} onClose={() => setAfkReport(null)} /> : null}
 

@@ -1,4 +1,5 @@
 import React from 'react';
+import { CollapsibleSection } from './CollapsibleSection';
 import { GAME_BACKDROPS } from '../game/assets';
 import { FACTIONS, GIFT_COOLDOWN_MS, RESOURCE_MAP, TREATY_META } from '../game/catalog';
 import { canAfford, getModifiers } from '../game/engine';
@@ -8,6 +9,8 @@ import type { EmpireState, FactionId, TreatyType } from '../game/types';
 interface DiplomacyViewProps {
   state: EmpireState;
   nowMs: number;
+  collapsedSections: Record<string, boolean>;
+  onToggleSection: (id: string) => void;
   onGift: (factionId: FactionId) => void;
   onSignTreaty: (factionId: FactionId, treaty: TreatyType) => void;
   onAcceptCaravan: () => void;
@@ -18,6 +21,8 @@ const TREATY_ORDER: TreatyType[] = ['nap', 'trade', 'research', 'alliance'];
 export const DiplomacyView: React.FC<DiplomacyViewProps> = ({
   state,
   nowMs,
+  collapsedSections,
+  onToggleSection,
   onGift,
   onSignTreaty,
   onAcceptCaravan,
@@ -57,45 +62,53 @@ export const DiplomacyView: React.FC<DiplomacyViewProps> = ({
         </div>
       </div>
 
+      {state.crucible.zealotry >= 75 ? (
+        <p className="rounded-xl border border-amber-600/45 bg-amber-600/10 px-4 py-2.5 text-xs text-amber-800 dark:text-amber-300">
+          Fanatical Zealotry ({Math.round(state.crucible.zealotry)}%) unsettles foreign envoys and reduces Knowledge output by 28%. Assign Scholars to temper dogma.
+        </p>
+      ) : null}
+
       {/* Merchant Caravan Strip */}
-      <section className="surface-panel rounded-xl px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        {caravan.active ? (
-          <>
-            <div className="space-y-0.5">
-              <p className="text-sm font-semibold text-[var(--fg)]">
-                Visiting Caravan: {caravan.traderName}{' '}
-                <span className="font-ledger text-xs font-normal text-[var(--muted)]">
-                  · Departs in {formatDuration(caravanLeft)}
-                </span>
-              </p>
+      <CollapsibleSection
+        id="diplomacy-caravan"
+        title={caravan.active ? `Caravan: ${caravan.traderName}` : 'Merchant Caravan'}
+        summary={caravan.active ? `${formatDuration(caravanLeft)} left` : `In ${formatDuration(nextCaravanIn)}`}
+        collapsed={Boolean(collapsedSections['diplomacy-caravan'])}
+        onToggle={onToggleSection}
+      >
+        <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          {caravan.active ? (
+            <>
               <p className="font-ledger text-xs text-[var(--muted)]">
-                Offer: Give {formatNumber(caravan.giveAmount)} {RESOURCE_MAP[caravan.giveKey].label} for{' '}
-                {formatNumber(caravan.receiveAmount)} {RESOURCE_MAP[caravan.receiveKey].label}
+                Give {formatNumber(caravan.giveAmount)} {RESOURCE_MAP[caravan.giveKey].label} for{' '}
+                <strong className="text-[var(--fg)]">
+                  {formatNumber(caravan.receiveAmount)} {RESOURCE_MAP[caravan.receiveKey].label}
+                </strong>
               </p>
-            </div>
-            <button
-              type="button"
-              disabled={!caravanAfford}
-              onClick={onAcceptCaravan}
-              className={`min-h-[44px] px-4 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
-                caravanAfford
-                  ? 'accent-btn'
-                  : 'bg-[var(--surface-subtle)] text-[var(--muted)] cursor-not-allowed opacity-70'
-              }`}
-            >
-              Accept Trade
-            </button>
-          </>
-        ) : (
-          <p className="text-xs text-[var(--muted)]">
-            No merchant caravan in court. Next convoy arrives in{' '}
-            <span className="font-ledger text-[var(--fg)]">{formatDuration(nextCaravanIn)}</span>.
-          </p>
-        )}
-      </section>
+              <button
+                type="button"
+                disabled={!caravanAfford}
+                onClick={onAcceptCaravan}
+                className={`min-h-[44px] px-4 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                  caravanAfford
+                    ? 'accent-btn'
+                    : 'bg-[var(--surface-subtle)] text-[var(--muted)] cursor-not-allowed opacity-70'
+                }`}
+              >
+                Accept Trade
+              </button>
+            </>
+          ) : (
+            <p className="text-xs text-[var(--muted)]">
+              No merchant caravan in court. Next convoy arrives in{' '}
+              <span className="font-ledger text-[var(--fg)]">{formatDuration(nextCaravanIn)}</span>.
+            </p>
+          )}
+        </div>
+      </CollapsibleSection>
 
       {/* Four Rival Civilizations */}
-      <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
+      <div className="grid grid-cols-1 xl:grid-cols-2 gap-4">
         {FACTIONS.map((fac) => {
           const fs = state.factions[fac.id];
           const cdSec = Math.max(0, Math.ceil((GIFT_COOLDOWN_MS - (nowMs - fs.lastGiftAt)) / 1000));

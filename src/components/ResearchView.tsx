@@ -1,12 +1,15 @@
 import React, { useMemo, useState } from 'react';
 import { Check, Lock, Sparkles, X } from 'lucide-react';
+import { CollapsibleSection } from './CollapsibleSection';
 import { RESOURCE_MAP, TECH_MAP, TECHS } from '../game/catalog';
-import { canAfford, getTechStatus } from '../game/engine';
+import { canAfford, getScaledTechCost, getTechStatus } from '../game/engine';
 import { formatNumber } from '../game/format';
 import type { DoctrineBranch, EmpireState, ResourceKey, TechDef } from '../game/types';
 
 interface ResearchViewProps {
   state: EmpireState;
+  collapsedSections: Record<string, boolean>;
+  onToggleSection: (id: string) => void;
   onUnlockTech: (techId: string) => void;
 }
 
@@ -48,7 +51,12 @@ const NODE_H = 88;
 const PAD_X = 16;
 const PAD_Y = 18;
 
-export const ResearchView: React.FC<ResearchViewProps> = ({ state, onUnlockTech }) => {
+export const ResearchView: React.FC<ResearchViewProps> = ({
+  state,
+  collapsedSections,
+  onToggleSection,
+  onUnlockTech,
+}) => {
   const [branch, setBranch] = useState<'all' | DoctrineBranch>('all');
   const [selectedId, setSelectedId] = useState<string>('agriculture');
 
@@ -59,7 +67,8 @@ export const ResearchView: React.FC<ResearchViewProps> = ({ state, onUnlockTech 
 
   const selected: TechDef = TECH_MAP[selectedId] ?? TECHS[0];
   const selStatus = getTechStatus(state, selected.id);
-  const selAfford = canAfford(state.resources, selected.cost);
+  const selCost = getScaledTechCost(selected.cost, selected.tier);
+  const selAfford = canAfford(state.resources, selCost);
 
   const canvasW = PAD_X * 2 + 5 * COL_W - (COL_W - NODE_W);
   const rowList = visibleTechs.map((t) => NODE_COORDS[t.id]?.row ?? 0);
@@ -118,60 +127,67 @@ export const ResearchView: React.FC<ResearchViewProps> = ({ state, onUnlockTech 
       </div>
 
       {/* Selected Tech Inspector */}
-      <section className="surface-panel rounded-xl p-4 sm:p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="space-y-1 min-w-0">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--muted)]">
-            <span>{BRANCH_LABELS[selected.branch]}</span>
-            <span aria-hidden="true">·</span>
-            <span>Tier {selected.tier}</span>
-            <span aria-hidden="true">·</span>
-            <span className={`inline-flex items-center gap-1 font-semibold ${statusMeta(selStatus).cls}`}>
-              {statusMeta(selStatus).icon}
-              {statusMeta(selStatus).label}
-            </span>
-          </div>
-          <h2 className="font-display text-lg font-bold text-[var(--fg)]">{selected.name}</h2>
-          <p className="text-sm text-[var(--muted)]">{selected.description}</p>
-          <p className="text-xs font-semibold text-[var(--fg)] pt-0.5">{selected.effectText}</p>
-          <p className="font-ledger text-xs text-[var(--muted)] pt-0.5">
-            Cost:{' '}
-            {Object.entries(selected.cost)
-              .map(([k, v]) => `${formatNumber(v ?? 0)} ${RESOURCE_MAP[k as ResourceKey].label}`)
-              .join(' · ')}
-          </p>
-          {selected.prereqs.length > 0 ? (
-            <p className="text-xs text-[var(--muted)]">
-              Requires: {selected.prereqs.map((id) => TECH_MAP[id]?.name ?? id).join(', ')}
+      <CollapsibleSection
+        id="research-inspector"
+        title={selected.name}
+        summary={`T${selected.tier} · ${statusMeta(selStatus).label}`}
+        collapsed={Boolean(collapsedSections['research-inspector'])}
+        onToggle={onToggleSection}
+      >
+        <div className="pt-2 flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="space-y-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--muted)]">
+              <span>{BRANCH_LABELS[selected.branch]}</span>
+              <span aria-hidden="true">·</span>
+              <span>Tier {selected.tier}</span>
+              <span aria-hidden="true">·</span>
+              <span className={`inline-flex items-center gap-1 font-semibold ${statusMeta(selStatus).cls}`}>
+                {statusMeta(selStatus).icon}
+                {statusMeta(selStatus).label}
+              </span>
+            </div>
+            <p className="text-sm text-[var(--muted)]">{selected.description}</p>
+            <p className="text-xs font-semibold text-[var(--fg)] pt-0.5">{selected.effectText}</p>
+            <p className="font-ledger text-xs text-[var(--muted)] pt-0.5">
+              Cost:{' '}
+              {Object.entries(selCost)
+                .map(([k, v]) => `${formatNumber(v ?? 0)} ${RESOURCE_MAP[k as ResourceKey].label}`)
+                .join(' · ')}
             </p>
-          ) : null}
+            {selected.prereqs.length > 0 ? (
+              <p className="text-xs text-[var(--muted)]">
+                Requires: {selected.prereqs.map((id) => TECH_MAP[id]?.name ?? id).join(', ')}
+              </p>
+            ) : null}
+          </div>
+          <div className="flex flex-col items-start md:items-end gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={selStatus !== 'available' || !selAfford.ok}
+              onClick={() => onUnlockTech(selected.id)}
+              className={`min-h-[44px] px-5 rounded-lg text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                selStatus === 'available' && selAfford.ok
+                  ? 'accent-btn'
+                  : 'bg-[var(--surface-subtle)] text-[var(--muted)] cursor-not-allowed opacity-70'
+              }`}
+            >
+              {selStatus === 'researched'
+                ? 'Researched'
+                : selStatus === 'exclusive_locked'
+                ? 'Excluded'
+                : 'Research'}
+            </button>
+            {selStatus === 'available' && !selAfford.ok && selAfford.missing ? (
+              <span className="text-xs text-amber-700 dark:text-amber-400">
+                Needs {formatNumber(selAfford.missing.need)} {RESOURCE_MAP[selAfford.missing.key].label}
+              </span>
+            ) : null}
+          </div>
         </div>
-        <div className="flex flex-col items-start md:items-end gap-1.5 shrink-0">
-          <button
-            type="button"
-            disabled={selStatus !== 'available' || !selAfford.ok}
-            onClick={() => onUnlockTech(selected.id)}
-            className={`min-h-[44px] px-5 rounded-lg text-sm font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
-              selStatus === 'available' && selAfford.ok
-                ? 'accent-btn'
-                : 'bg-[var(--surface-subtle)] text-[var(--muted)] cursor-not-allowed opacity-70'
-            }`}
-          >
-            {selStatus === 'researched'
-              ? 'Researched'
-              : selStatus === 'exclusive_locked'
-              ? 'Excluded'
-              : 'Research'}
-          </button>
-          {selStatus === 'available' && !selAfford.ok && selAfford.missing ? (
-            <span className="text-xs text-amber-700 dark:text-amber-400">
-              Needs {formatNumber(selAfford.missing.need)} {RESOURCE_MAP[selAfford.missing.key].label}
-            </span>
-          ) : null}
-        </div>
-      </section>
+      </CollapsibleSection>
 
       {/* Scrollable Connected Branching Tech Graph */}
-      <div className="surface-panel rounded-xl overflow-x-auto">
+      <div data-no-swipe="true" className="surface-panel rounded-xl overflow-x-auto">
         <div className="relative" style={{ width: canvasW, height: canvasH }}>
           <svg
             width={canvasW}
@@ -226,7 +242,8 @@ export const ResearchView: React.FC<ResearchViewProps> = ({ state, onUnlockTech 
             const st = getTechStatus(state, tech.id);
             const meta = statusMeta(st);
             const isSel = selected.id === tech.id;
-            const affordable = st === 'available' && canAfford(state.resources, tech.cost).ok;
+            const scaled = getScaledTechCost(tech.cost, tech.tier);
+            const affordable = st === 'available' && canAfford(state.resources, scaled).ok;
             return (
               <button
                 key={tech.id}
@@ -256,7 +273,7 @@ export const ResearchView: React.FC<ResearchViewProps> = ({ state, onUnlockTech 
                     ? 'Exclusive choice'
                     : tech.advancesToEpoch
                     ? `Unlocks Epoch ${tech.advancesToEpoch}`
-                    : Object.entries(tech.cost)
+                    : Object.entries(scaled)
                         .slice(0, 2)
                         .map(([k, v]) => `${formatNumber(v ?? 0)} ${RESOURCE_MAP[k as ResourceKey]?.label ?? k}`)
                         .join(' · ')}

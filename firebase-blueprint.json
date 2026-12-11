@@ -45,7 +45,7 @@
         },
         "state": {
           "type": "object",
-          "description": "Structured native map containing empire resources, buildings, jobs, techs, diplomacy, military, shop, and progression logs."
+          "description": "Structured native map containing empire resources, buildings, jobs, techs, diplomacy, military, shop, crucible survival/Pyre/Relic progression, and logs."
         },
         "createdAt": {
           "type": "string",
