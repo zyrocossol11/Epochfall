@@ -1,5 +1,6 @@
 import { initializeApp } from 'firebase/app';
 import {
+  browserPopupRedirectResolver,
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
@@ -59,6 +60,7 @@ const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null): never {
   const errInfo: FirestoreErrorInfo = {
@@ -101,8 +103,38 @@ export function subscribeToAuth(cb: (user: User | null) => void): () => void {
 }
 
 export async function signInWithGoogle(): Promise<User> {
-  const result = await signInWithPopup(auth, googleProvider);
+  const result = await signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
   return result.user;
+}
+
+export function formatAuthError(error: unknown): string {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '')
+      : '';
+  switch (code) {
+    case 'auth/unauthorized-domain':
+      return 'This domain is not authorized for Google Sign-In. Open the hosted app URL or add this domain in Firebase Auth settings.';
+    case 'auth/popup-blocked':
+      return 'The sign-in popup was blocked by your browser. Allow popups for this site and try again.';
+    case 'auth/popup-closed-by-user':
+    case 'auth/cancelled-popup-request':
+      return 'Google sign-in was cancelled.';
+    case 'auth/operation-not-supported-in-this-environment':
+    case 'auth/web-storage-unsupported':
+      return 'Google sign-in is blocked in this embedded view or privacy mode. Open the app in a standalone browser tab to sign in.';
+    case 'auth/invalid-action-code':
+    case 'auth/invalid-continue-uri':
+    case 'auth/missing-continue-uri':
+    case 'auth/unauthorized-continue-uri':
+      return 'The sign-in request was invalid or expired. Open the app in a new browser tab and try again.';
+    case 'auth/network-request-failed':
+      return 'Network error during Google sign-in. Check your connection and try again.';
+    default:
+      return code
+        ? `Google sign-in failed (${code}). Try opening the app in a standalone browser tab.`
+        : 'Google sign-in could not complete. Try opening the app in a standalone browser tab.';
+  }
 }
 
 export async function signOutAccount(): Promise<void> {

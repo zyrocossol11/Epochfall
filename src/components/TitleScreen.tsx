@@ -9,6 +9,7 @@ interface TitleScreenProps {
   onStart: (continueExisting: boolean) => void;
   onSignIn: () => void;
   signingIn: boolean;
+  authError?: string | null;
 }
 
 interface Ember {
@@ -30,6 +31,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
   onStart,
   onSignIn,
   signingIn,
+  authError,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -221,6 +223,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({
               </button>
             )}
           </div>
+          {authError ? (
+            <p role="alert" className="text-xs text-amber-300 leading-relaxed max-w-sm">
+              {authError}
+            </p>
+          ) : null}
         </div>
       </main>
 

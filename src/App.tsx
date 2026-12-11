@@ -66,6 +66,7 @@ import type {
 import { useOnlineStatus } from './hooks/usePWAInstall';
 import {
   fetchLeaderboard,
+  formatAuthError,
   isQuotaError,
   loadCloudEmpire,
   saveCloudEmpire,
@@ -338,8 +339,11 @@ function EpochfallApp() {
       } catch {
         setSyncError('Signed in, but cloud save check failed.');
       }
-    } catch {
-      pushToast('Google sign-in was cancelled or blocked.', 'warn');
+    } catch (err) {
+      console.error('Google sign-in failed:', err);
+      const msg = formatAuthError(err);
+      setSyncError(msg);
+      pushToast(msg, 'warn');
     } finally {
       setSigningIn(false);
     }
@@ -722,15 +726,35 @@ function EpochfallApp() {
 
   if (screen === 'title') {
     return (
-      <TitleScreen
-        hasSave={hasSave}
-        savedEmpireName={hasSave ? empire.empireName : undefined}
-        savedEpoch={hasSave ? empire.epoch : undefined}
-        userName={user?.displayName ?? null}
-        onStart={handleStart}
-        onSignIn={() => void handleSignIn()}
-        signingIn={signingIn}
-      />
+      <>
+        <TitleScreen
+          hasSave={hasSave}
+          savedEmpireName={hasSave ? empire.empireName : undefined}
+          savedEpoch={hasSave ? empire.epoch : undefined}
+          userName={user?.displayName ?? null}
+          onStart={handleStart}
+          onSignIn={() => void handleSignIn()}
+          signingIn={signingIn}
+          authError={syncError}
+        />
+        {saveConflict ? (
+          <SaveConflictModal
+            conflict={saveConflict}
+            onKeepLocal={() => {
+              setSaveConflict(null);
+              void syncToCloud(true);
+            }}
+            onLoadCloud={() => {
+              const loaded = saveConflict.cloudState;
+              setSaveConflict(null);
+              commitState(loaded, true);
+              setSparklines(initSparklines(loaded));
+              setSelectedStageIndex(getHighestUnlockedStage(loaded));
+              pushToast(`Loaded ${loaded.empireName} from cloud.`, 'good');
+            }}
+          />
+        ) : null}
+      </>
     );
   }
 
